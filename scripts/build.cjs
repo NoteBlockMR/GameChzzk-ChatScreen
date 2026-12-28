@@ -12,8 +12,8 @@ const crypto = require('node:crypto');
   const paths = await packager({
     dir: path.join(root, 'desktop'), name: 'ChzzkChatLounge',
     platform: 'win32', arch: 'x64', electronVersion: '44.9.0',
-    out: process.env.CHZZK_BUILD_OUTPUT ? path.resolve(process.env.CHZZK_BUILD_OUTPUT) : path.join(root, 'dist', '1.1.8'), overwrite: true, asar: true,
-    appVersion: '1.1.8', buildVersion: '1.1.8',
+    out: process.env.CHZZK_BUILD_OUTPUT ? path.resolve(process.env.CHZZK_BUILD_OUTPUT) : path.join(root, 'dist', '1.2.0'), overwrite: true, asar: true,
+    appVersion: '1.2.0', buildVersion: '1.2.0',
     executableName: 'ChzzkChatLounge',
     win32metadata: { ProductName: 'CHZZK Chat Lounge', FileDescription: 'CHZZK game capture and chat overlay', InternalName: 'ChzzkChatLounge' }
   });
@@ -31,7 +31,7 @@ const crypto = require('node:crypto');
   await fs.cp(path.join(root, '.venv', 'Lib', 'site-packages'), path.join(resources, 'python', 'Lib', 'site-packages'), { recursive: true, dereference: true, filter });
   const backend = path.join(resources, 'backend');
   await fs.mkdir(backend, { recursive: true });
-  for (const name of ['main.py', 'custom_chat.py', 'capture.py', 'channel.py', 'chat_theme.py', 'hotkeys.py', 'recording.py', 'scene.py', 'moderation.py', 'moderation.js']) {
+  for (const name of ['main.py', 'custom_chat.py', 'capture.py', 'channel.py', 'chat_theme.py', 'hotkeys.py', 'recording.py', 'scene.py', 'scenes.py', 'design.py', 'preferences.py', 'moderation.py', 'moderation.js']) {
     await fs.copyFile(path.join(root, name), path.join(backend, name));
   }
   await fs.copyFile(path.join(root, 'scripts', 'bootstrap.py'), path.join(backend, 'bootstrap.py'));

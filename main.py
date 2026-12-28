@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QSettings, QStandardPaths, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QSlider, QSizeGrip, QComboBox, QGroupBox, QSpinBox,
-    QSystemTrayIcon, QMenu, QStyle, QFontComboBox)
+    QTabWidget, QSystemTrayIcon, QMenu, QStyle, QFontComboBox)
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QColor, QFont, QFontDatabase
@@ -13,6 +13,9 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase
 from channel import channel_id, chat_url
 from hotkeys import GlobalHotkeys
 from recording import RecordingWindow
+from design import DesignPanel
+from scenes import Scenes
+from preferences import Preferences
 from capture import list_windows, focus_game
 from chat_theme import apply_chat_theme
 from moderation import install_moderation
@@ -149,7 +152,7 @@ class Controller(QWidget):
         super().__init__()
         self.settings = settings if settings is not None else QSettings('NoteBlockCode', 'ChzzkOverlayPython')
         self.setWindowTitle('치지직 게임 · 녹화 화면 설정')
-        self.resize(560, 340)
+        self.resize(760, 550)
         self.overlay = ChatOverlay(profile, self.settings)
         self.recording = RecordingWindow(profile, ChatView, self.settings)
         self.hotkeys = None
@@ -157,6 +160,12 @@ class Controller(QWidget):
         title = QLabel('게임 + 치지직 채팅')
         title.setStyleSheet('font-size:20px;color:#00e8a4;font-weight:bold;padding:8px 0;')
         layout.addWidget(title)
+        root = layout
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs)
+        home = QWidget()
+        layout = QVBoxLayout(home)
+        self.tabs.addTab(home,'홈')
         self.channel = QLineEdit(str(self.settings.value('channel', '')))
         self.channel.setPlaceholderText('https://chzzk.naver.com/live/채널ID')
         self.channel.returnPressed.connect(self.connect_chat)
@@ -226,7 +235,7 @@ class Controller(QWidget):
         self.chat_font_family.setCurrentFont(QFont(saved_family))
         self.chat_font_family.currentFontChanged.connect(self.set_chat_font_family)
         font_row.addWidget(self.chat_font_family, 1)
-        self.add_button(font_row, '이미지 · 화면 배치', self.recording.edit_scene)
+        self.add_button(font_row, '이미지 · 화면 배치', lambda:self.tabs.setCurrentWidget(self.scenes))
         self.chat_width.setEnabled(not self.recording.path)
         self.recording.scene_changed.connect(self.chat_width.setDisabled)
         output_layout.addLayout(font_row)
@@ -234,7 +243,15 @@ class Controller(QWidget):
         hint = QLabel('OBS → 윈도우 캡처 → CHZZK 게임 + 채팅 — OBS 녹화용\n클라이언트 영역 캡처를 켜세요. 게임 소리는 OBS에서 별도로 추가합니다.')
         hint.setWordWrap(True)
         output_layout.addWidget(hint)
-        layout.addWidget(group)
+        self.tabs.addTab(group,'게임 캡처')
+        self.design_panel = DesignPanel(self)
+        self.tabs.addTab(self.design_panel,'채팅 디자인')
+        self.chat_font.valueChanged.connect(self.design_panel.example)
+        self.chat_font_family.currentFontChanged.connect(self.design_panel.example)
+        self.scenes = Scenes(self.recording)
+        self.tabs.addTab(self.scenes,'화면 편집')
+        self.preferences = Preferences(self.recording)
+        self.tabs.addTab(self.preferences,'환경설정')
         row = QHBoxLayout()
         self.lock_button = self.add_button(row, '', lambda: self.overlay.set_locked(not self.overlay.locked))
         self.visible_button = self.add_button(row, '', self.overlay.toggle_visible)
@@ -258,7 +275,7 @@ class Controller(QWidget):
         layout.addWidget(instructions)
         self.status = QLabel('채널 주소를 입력하세요.')
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        root.addWidget(self.status)
         self.hotkey_status = QLabel()
         self.hotkey_status.setWordWrap(True)
         layout.addWidget(self.hotkey_status)
@@ -406,6 +423,12 @@ class Controller(QWidget):
 
 STYLE = '''
 QWidget { background:#14171c; color:#eaf0f7; font-family:'Malgun Gothic'; font-size:13px; }
+QTabWidget::pane {border:1px solid #353e54}
+QTabBar::tab {background:#202739;color:#b7c2d9;padding:10px 18px;margin-right:3px}
+QTabBar::tab:selected {color:#66f5d7;background:#293546;border-bottom:2px solid #4ce8cc}
+QListWidget::item {padding:10px;border-bottom:1px solid #283047}
+QListWidget::item:selected {background:#203f48;color:#72ffe4}
+QSpinBox,QComboBox {padding:5px}
 QLineEdit { background:#202733; border:1px solid #364152; border-radius:5px; padding:9px; }
 QPushButton { background:#273342; border:1px solid #405169; border-radius:5px; padding:9px; }
 QPushButton:hover { background:#36516a; }

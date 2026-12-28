@@ -2,8 +2,8 @@
 import hashlib
 import json
 from pathlib import Path
-from PySide6.QtCore import Qt, QRect
-from PySide6.QtGui import QPainter, QPixmap, QColor
+from PySide6.QtCore import Qt, QRect, QTimer
+from PySide6.QtGui import QPainter, QPixmap, QColor, QShortcut, QKeySequence, QImage
 from PySide6.QtWidgets import (QDialog, QWidget, QPushButton, QLabel, QFileDialog,
                                QCheckBox, QSpinBox, QGridLayout, QMessageBox)
 
@@ -43,10 +43,37 @@ class Map(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor('#121627'))
         if not self.editor.path:
-            p.setPen(Qt.GlobalColor.white)
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, '기본 좌우 분할 · 배치할 이미지를 선택하세요')
+            if self.editor.chat_preview:
+                p.drawPixmap(self.rect(),self.editor.chat_preview)
+            else:
+                p.setPen(Qt.GlobalColor.white)
+                p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, '기본 좌우 분할 · 배치할 이미지를 선택하세요')
             return
-        p.drawPixmap(self.rect(), self.editor.image)
+        ed = self.editor
+        if not ed.front.isChecked():
+            p.drawPixmap(self.rect(), ed.image)
+        game = scaled_rect(ed.values()['game'], self.size())
+        p.fillRect(game,QColor('#080c12'))
+        frame = ed.output.preview.image
+        if frame is not None:
+            target = QRect(game)
+            if not ed.stretch.isChecked():
+                target.setSize(frame.size().scaled(game.size(),Qt.KeepAspectRatio))
+                target.moveCenter(game.center())
+            p.drawImage(target,frame)
+        else:
+            p.setPen(QColor('#adb7d5'))
+            p.drawText(game,Qt.AlignCenter,'게임 연결 대기 중')
+        if ed.front.isChecked():
+            p.drawPixmap(self.rect(), ed.image)
+        if ed.chat_preview:
+            area = scaled_rect(ed.values()['chat'], self.size())
+            size = ed.chat_preview.size().scaled(area.size(),Qt.KeepAspectRatioByExpanding)
+            p.save()
+            p.setClipRect(area)
+            p.drawPixmap(area.left(),area.bottom()-size.height()+1,
+                         ed.chat_preview.scaled(size,Qt.IgnoreAspectRatio,Qt.SmoothTransformation))
+            p.restore()
         for key, title, color in [('game','게임','#34e5de'), ('chat','채팅','#ff77bc')]:
             r = scaled_rect(self.editor.values()[key], self.size())
             tint = QColor(color)
@@ -65,7 +92,8 @@ class Map(QWidget):
         for key in ('chat', 'game'):
             values = self.editor.values()[key]
             r = scaled_rect(values, self.size())
-            if r.contains(pos):
+            if r.contains(pos) and not self.editor.locks[key].isChecked():
+                self.editor.remember()
                 resize = (r.bottomRight()-pos).manhattanLength() < 24
                 self.drag = key, pos, values, resize
                 break
@@ -74,12 +102,16 @@ class Map(QWidget):
         if self.drag:
             key, pos, (x,y,w,h), resize = self.drag
             d = event.position().toPoint()-pos
+            if resize and key=='game' and self.editor.ratio.isChecked():
+                self.editor.fit_ratio(w+3*d.x() if abs(d.x())>=abs(d.y()) else (h+3*d.y())*16/9)
+                return
             a,b = self.editor.fields[key][2 if resize else 0:][:2]
             a.setValue((w if resize else x)+3*d.x())
             b.setValue((h if resize else y)+3*d.y())
 
     def mouseReleaseEvent(self, event):
         self.drag = None
+        self.editor.last = self.editor.values()
 
 
 class SceneEditor(QDialog):
@@ -117,11 +149,34 @@ class SceneEditor(QDialog):
             button = QPushButton(title)
             button.clicked.connect(action)
             grid.addWidget(button,7,col)
+        self.chat_preview = None
+        self.history = []
+        self.busy = False
+        self.locks = {}
+        for key,row in [('game',4),('chat',5)]:
+            lock = QCheckBox('잠금')
+            self.locks[key] = lock
+            lock.toggled.connect(self.enable_fields)
+            grid.addWidget(lock,row,5)
+        self.ratio = QCheckBox('게임 16:9 고정')
+        self.ratio.toggled.connect(self.toggle_ratio)
+        grid.addWidget(self.ratio,7,0,1,2)
+        self.detect = QPushButton('투명 영역 찾기')
+        self.detect.clicked.connect(self.auto_fit)
+        grid.addWidget(self.detect,7,2)
+        self.undo_btn = QPushButton('실행 취소')
+        self.undo_btn.clicked.connect(self.undo)
+        grid.addWidget(self.undo_btn,7,5)
+        self.undo_key = QShortcut(QKeySequence.StandardKey.Undo,self)
+        self.undo_key.activated.connect(self.undo)
+        self.timer = QTimer(self)
+        self.timer.setInterval(125)
+        self.timer.timeout.connect(self.preview)
         self.load('')
 
     def open_editor(self):
         if not self.isVisible():
-            self.load(self.output.path)
+            self.load(self.output.path,self.output.scene)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -131,7 +186,82 @@ class SceneEditor(QDialog):
         if path:
             self.load(path)
 
-    def load(self, path):
+    def showEvent(self,event):
+        super().showEvent(event)
+        self.timer.start()
+
+    def hideEvent(self,event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def preview(self):
+        if self.path:
+            chat = self.output.chat
+            self.chat_preview = chat.grab() if chat.messages else None
+        elif not self.output.path:
+            self.chat_preview = self.output.grab()
+        self.canvas.update()
+
+    def enable_fields(self):
+        for key,boxes in self.fields.items():
+            enabled = bool(self.path) and not self.locks[key].isChecked()
+            for box in boxes:
+                box.setEnabled(enabled)
+        game = self.fields['game'][0].isEnabled()
+        self.ratio.setEnabled(game)
+        self.detect.setEnabled(game)
+        self.fields['game'][3].setEnabled(game and not self.ratio.isChecked())
+
+    def toggle_ratio(self,on):
+        if on and not self.busy:
+            self.remember()
+            self.fit_ratio(self.fields['game'][2].value())
+        self.enable_fields()
+
+    def fit_ratio(self,width):
+        x,y,w,h = self.values()['game']
+        x,y = min(x,1776),min(y,999)
+        units = max(9,min(round(width/16),(1920-x)//16,(1080-y)//9))
+        self.assign({'game':[x,y,units*16,units*9]})
+
+    def remember(self):
+        self.history = (self.history+[self.values()])[-50:]
+
+    def undo(self):
+        if self.history:
+            values = self.history.pop()
+            if not self.locks['game'].isChecked() and values['game'][2]*9!=values['game'][3]*16:
+                self.ratio.setChecked(False)
+            self.assign({k:v for k,v in values.items() if not self.locks[k].isChecked()})
+
+    def assign(self,values):
+        self.busy = True
+        for key,coords in values.items():
+            for box,value in zip(self.fields[key],coords):
+                box.setMaximum(1920)
+                box.setValue(value)
+        self.busy = False
+        self.bounds()
+        self.last = self.values()
+
+    def auto_fit(self):
+        import cv2
+        import numpy as np
+        image = self.image.toImage().scaled(960,540,Qt.IgnoreAspectRatio).convertToFormat(QImage.Format_RGBA8888)
+        alpha = np.frombuffer(image.constBits(),dtype=np.uint8).reshape(540,960,4)[:,:,3]
+        count,_,stats,_ = cv2.connectedComponentsWithStats((alpha<96).astype(np.uint8))
+        holes = [r for r in stats[1:] if r[2]>=60 and r[3]>=40 and r[4]<960*540*.98]
+        if not holes:
+            QMessageBox.information(self,'투명 영역','충분히 큰 투명 영역이 없습니다. 직접 배치해 주세요.')
+            return
+        self.remember()
+        x,y,w,h = [int(n)*2 for n in max(holes,key=lambda r:r[4])[:4]]
+        self.assign({'game':[x,y,w,h]})
+        if self.ratio.isChecked():
+            self.fit_ratio(min(w,h*16/9))
+        self.front.setChecked(True)
+
+    def load(self, path, scene=None):
         image = QPixmap(path) if path else QPixmap()
         if path and image.isNull():
             QMessageBox.warning(self,'이미지 오류','이미지를 열 수 없습니다. 다른 파일을 선택하세요.')
@@ -139,20 +269,32 @@ class SceneEditor(QDialog):
         self.path, self.image = path, image
         self.name.setText(Path(path).name[:30] if path else '기본 좌우 분할')
         self.name.setToolTip(path)
-        scene = read_scene(self.output.settings,path)
-        for key, boxes in self.fields.items():
-            for box, value in zip(boxes,scene[key]):
-                box.blockSignals(True)
-                box.setEnabled(bool(path))
-                box.setMaximum(1920)
-                box.setValue(value)
-                box.blockSignals(False)
+        scene = scene or read_scene(self.output.settings,path)
+        self.history.clear()
+        self.chat_preview = None
+        self.assign({k:scene[k] for k in self.fields})
+        self.busy = True
+        for key,box in self.locks.items():
+            box.setChecked(scene.get(key+'_locked',False))
+            box.setEnabled(bool(path))
+        self.ratio.setChecked(scene.get('ratio',False))
         for box, key in [(self.front,'front'),(self.stretch,'stretch')]:
             box.setEnabled(bool(path))
             box.setChecked(scene[key])
-        self.refresh()
+        self.busy = False
+        self.enable_fields()
 
     def refresh(self):
+        if self.busy:
+            return
+        if not self.canvas.drag:
+            self.history = (self.history+[self.last])[-50:]
+        if self.ratio.isChecked() and self.sender() is self.fields['game'][2]:
+            self.fit_ratio(self.sender().value())
+        self.bounds()
+        self.last = self.values()
+
+    def bounds(self):
         for x,y,w,h in self.fields.values():
             x.setMaximum(1920-w.value())
             y.setMaximum(1080-h.value())
@@ -164,9 +306,12 @@ class SceneEditor(QDialog):
         return {key:[box.value() for box in boxes] for key,boxes in self.fields.items()}
 
     def save(self):
-        scene = dict(self.values(), front=self.front.isChecked(), stretch=self.stretch.isChecked())
+        scene = dict(self.values(), front=self.front.isChecked(), stretch=self.stretch.isChecked(),
+                     ratio=self.ratio.isChecked(),game_locked=self.locks['game'].isChecked(),
+                     chat_locked=self.locks['chat'].isChecked())
         self.output.settings.setValue('scene/path', self.path)
         if self.path:
             self.output.settings.setValue(scene_key(self.path), json.dumps(scene))
         self.output.apply_scene(self.path,self.image,scene)
+        self.output.scene_saved.emit()
         self.accept()

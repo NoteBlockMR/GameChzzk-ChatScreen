@@ -64,14 +64,14 @@ def list_windows() -> list[tuple[int, str]]:
 
 
 class GameCapture:
-    def __init__(self, hwnd: int):
+    def __init__(self, hwnd: int, interval=33):
         self.lock = threading.Lock()
         self.image = None
         self.closed = False
         self.error = ""
         self.control = None
         self.capture = WindowsCapture(window_hwnd=hwnd, cursor_capture=False,
-                                      minimum_update_interval=33)
+                                      minimum_update_interval=interval)
 
         @self.capture.event
         def on_frame_arrived(frame, control):
@@ -110,7 +110,8 @@ class GameCapture:
 
 class DesktopRegionCapture:
     """호환 모드: 실제 모니터에서 선택한 게임의 클라이언트 영역만 캡처."""
-    def __init__(self, hwnd, output_hwnd=None):
+    def __init__(self, hwnd, output_hwnd=None, interval=33):
+        self.interval = interval / 1000
         self.hwnd = hwnd
         self.output_hwnd = output_hwnd
         self.lock = threading.Lock()
@@ -159,7 +160,7 @@ class DesktopRegionCapture:
                     image = QImage(shot.bgra, shot.width, shot.height, shot.width * 4, QImage.Format.Format_RGB32).copy()
                     with self.lock:
                         self.image = image
-                    self.stop_event.wait(.033)
+                    self.stop_event.wait(self.interval)
         except Exception as exc:
             self.error = f'호환 캡처 실패: {exc}'
         finally:
@@ -175,3 +176,24 @@ class DesktopRegionCapture:
         if self.thread:
             self.thread.join(timeout=3)
         self.closed = True
+
+
+def executable(hwnd):
+    api = window_api()
+    api.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    pid = wintypes.DWORD()
+    api.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    query = kernel.QueryFullProcessImageNameW
+    query.argtypes = [wintypes.HANDLE,wintypes.DWORD,wintypes.LPWSTR,ctypes.POINTER(wintypes.DWORD)]
+    handle = kernel.OpenProcess(0x1000,False,pid.value)
+    if not handle:
+        return ''
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buf))
+        return buf.value.casefold() if query(handle,0,buf,ctypes.byref(size)) else ''
+    finally:
+        kernel.CloseHandle(handle)

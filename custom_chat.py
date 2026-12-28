@@ -1,5 +1,6 @@
 """Native chat-only presentation; the official browser is a hidden receiver."""
-import hashlib
+import time
+from design import DEFAULT, card_for
 import json
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QWidget, QDialog, QVBoxLayout, QScrollArea, QLabel, QFrame
@@ -37,6 +38,10 @@ class CustomChatPanel(QWidget):
         self.font_size = 16
         self.font_family = "Malgun Gothic"
         self.messages = []
+        self.design = DEFAULT.copy()
+        self.seen_at = {}
+        self.cards = {}
+        self.last_style = None
         self.generation = 0
         self.pending = False
         self.dialog = QDialog(self)
@@ -125,6 +130,7 @@ class CustomChatPanel(QWidget):
         self._render()
 
     def _starting(self):
+        self.seen_at.clear()
         self.generation += 1
         self.pending = False
         self.messages = []
@@ -148,7 +154,7 @@ class CustomChatPanel(QWidget):
                 messages = json.loads(raw)
             except (ValueError, TypeError):
                 return
-            if isinstance(messages, list) and messages != self.messages:
+            if isinstance(messages, list) and (messages != self.messages or self.design["lifetime"]):
                 self.messages = messages
                 self._render()
         self.page().runJavaScript(SNAPSHOT, 0, receive)
@@ -158,31 +164,35 @@ class CustomChatPanel(QWidget):
         bar.setValue(bar.maximum())
 
     def _render(self):
-        while self.rows.count() > 1:
-            item = self.rows.takeAt(1)
-            if item.widget():
-                item.widget().deleteLater()
-        self.empty = QLabel('대화가 모이는 곳\n채널 연결 후 메시지를 기다리고 있어요')
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
-        self.empty.setStyleSheet('color:#8f99b7;background:transparent;padding:24px 0;font-size:13px;')
-        self.rows.addWidget(self.empty)
-        self.empty.setVisible(not self.messages)
-        colors = ('#b9a2ff', '#6ee7cb', '#f4b6d7', '#85c9ff', '#f5cf8f')
-        for message in self.messages:
-            color = colors[hashlib.sha256(message['user'].encode()).digest()[0] % len(colors)]
-            card = QFrame()
-            card.setObjectName('messageCard')
-            card.setStyleSheet(f'QFrame#messageCard {{background:#1c2033;border:1px solid #30374e;border-left:3px solid {color};border-radius:12px;}}')
-            box = QVBoxLayout(card)
-            box.setContentsMargins(14, 12, 14, 14)
-            box.setSpacing(6)
-            for text, size, ink in ((message['nickname'], max(12, self.font_size-3), color), (message['content'], self.font_size, '#eef1ff')):
-                label = QLabel(text)
-                label.setTextFormat(Qt.TextFormat.PlainText)
-                label.setWordWrap(True)
-                label.setMinimumWidth(0)
-                label.setStyleSheet(f'background:transparent;border:none;color:{ink};font-size:{size}px;font-family:{json.dumps(self.font_family, ensure_ascii=False)};')
-                box.addWidget(label)
-            self.rows.addWidget(card)
-        QTimer.singleShot(0, self, self._scroll_to_latest)
+        now = time.monotonic()
+        ttl = self.design['lifetime']
+        entries = [(m.get('key',str(i)),m) for i,m in enumerate(self.messages)]
+        self.seen_at = {k:self.seen_at.get(k,now) for k,m in entries}
+        visible = [(k,m) for k,m in entries if not ttl or now-self.seen_at[k]<ttl]
+        style = (self.font_size,self.font_family,tuple(self.design.items()))
+        if self.last_style == style and visible == [(k,item[0]) for k,item in self.cards.items()]:
+            return
+        if not hasattr(self,'empty'):
+            self.empty = QLabel('대화가 모이는 곳\n채널 연결 후 메시지를 기다리고 있어요')
+            self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.empty.setWordWrap(True)
+            self.empty.setStyleSheet('color:#8f99b7;background:transparent;padding:24px 0;font-size:13px;')
+            self.rows.addWidget(self.empty)
+        self.empty.setVisible(not self.messages and not ttl)
+        old, self.cards = self.cards, {}
+        for index,(key,message) in enumerate(visible,2):
+            previous = old.get(key)
+            if previous and previous[0]==message and style==self.last_style:
+                _,card = old.pop(key)
+            else:
+                card = card_for(message,self.design,self.font_family,self.font_size,
+                                previous is None and index==len(visible)+1)
+            self.cards[key] = (message,card)
+            if self.rows.indexOf(card)!=index:
+                self.rows.insertWidget(index,card)
+        for _,card in old.values():
+            self.rows.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+        self.last_style = style
+        QTimer.singleShot(0,self,self._scroll_to_latest)

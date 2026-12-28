@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from scene import SceneEditor, read_scene, scaled_rect
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel
-from capture import GameCapture, DesktopRegionCapture, window_state
+from capture import GameCapture, DesktopRegionCapture, window_state, list_windows, executable
 import time
 from channel import chat_url
 from chat_theme import apply_chat_theme
@@ -33,6 +33,7 @@ class GamePreview(QWidget):
 
 
 class RecordingWindow(QWidget):
+    scene_saved = Signal()
     scene_changed = Signal(bool)
     status = Signal(str)
     capture_method_changed = Signal(str)
@@ -84,7 +85,11 @@ class RecordingWindow(QWidget):
         self.chat.setHtml('<html lang="ko"><body style="background:#101923;color:#9aafc1;font:16px sans-serif;padding:30px;line-height:1.8">채널을 연결하면<br>이곳에 채팅이 표시됩니다.</body></html>')
         self.chat.loadFinished.connect(self.chat_loaded)
         self.timer = QTimer(self)
-        self.timer.setInterval(33)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.retry_timer = QTimer(self)
+        self.retry_timer.setInterval(2500)
+        self.retry_timer.timeout.connect(self.reconnect)
+        self.target = None
         self.timer.timeout.connect(self.update_frame)
 
     def set_channel(self, channel, *, reconnect=False):
@@ -127,6 +132,8 @@ class RecordingWindow(QWidget):
         self.arrange()
 
     def arrange(self):
+        if hasattr(self,'curtain'):
+            self.curtain.setGeometry(self.rect())
         if self.path:
             self.art.setGeometry(self.rect())
             self.preview.setGeometry(scaled_rect(self.scene['game'], self.size()))
@@ -139,6 +146,32 @@ class RecordingWindow(QWidget):
     def set_font_size(self, size):
         apply_chat_theme(self.chat, size)
 
+    def set_retry(self,enabled):
+        self.settings.setValue('retry',enabled)
+        if not enabled:
+            self.retry_timer.stop()
+            self.target = None
+        elif self.capture and self.capture_mode!='desktop':
+            self.remember_game(self.capture_hwnd)
+
+    def remember_game(self,hwnd):
+        title = dict(list_windows()).get(hwnd)
+        path = executable(hwnd)
+        if title and path:
+            self.target = (path,title)
+
+    def reconnect(self):
+        if not self.target or not self.isVisible():
+            self.retry_timer.stop()
+            return
+        path,title = self.target
+        matches = [h for h,t in list_windows() if t==title and executable(h)==path]
+        if len(matches)==1 and not window_state(matches[0]):
+            target = self.target
+            if not self.start_capture(matches[0],'window'):
+                self.target = target
+                self.retry_timer.start()
+
     def start_capture(self, hwnd, mode='window'):
         self.stop_capture()
         self.capture_hwnd = hwnd
@@ -149,7 +182,12 @@ class RecordingWindow(QWidget):
             state = window_state(hwnd)
             if state:
                 raise RuntimeError(state)
-            self.capture = DesktopRegionCapture(hwnd, int(self.winId())) if mode == 'desktop' else GameCapture(hwnd)
+            interval = 16 if self.settings.value('fps',30,type=int)==60 else 33
+            self.timer.setInterval(interval)
+            if mode!='desktop' and self.settings.value('retry',False,type=bool):
+                self.remember_game(hwnd)
+            self.capture = (DesktopRegionCapture(hwnd,int(self.winId()),interval)
+                            if mode=='desktop' else GameCapture(hwnd,interval))
             self.capture.start()
         except Exception as exc:
             self.stop_capture()
@@ -174,7 +212,12 @@ class RecordingWindow(QWidget):
             return
         if self.capture.closed:
             message = self.capture.error or '게임 창이 닫혔거나 캡처가 종료되었습니다.'
+            target = self.target
             self.stop_capture()
+            if target:
+                self.target = target
+                self.retry_timer.start()
+                message += ' 게임 재연결 대기 중…'
             self.preview.message = message
             self.status.emit(message)
             return
@@ -221,6 +264,8 @@ class RecordingWindow(QWidget):
             self.status.emit(message.replace('\n', ' '))
 
     def stop_capture(self):
+        self.retry_timer.stop()
+        self.target = None
         self.timer.stop()
         capture, self.capture = self.capture, None
         if capture:
