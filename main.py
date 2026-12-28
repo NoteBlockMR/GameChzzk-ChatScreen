@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QSettings, QStandardPaths, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QSlider, QSizeGrip, QComboBox, QGroupBox, QSpinBox,
-    QTabWidget, QSystemTrayIcon, QMenu, QStyle, QFontComboBox, QDialog, QInputDialog)
+    QTabWidget, QSystemTrayIcon, QMenu, QStyle, QFontComboBox, QDialog, QInputDialog, QCheckBox)
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QColor, QFont, QFontDatabase
@@ -204,11 +204,17 @@ class Controller(QWidget):
         self.avatar_name = QLabel('미지정')
         self.avatar_name.setMinimumWidth(0)
         row.addWidget(self.avatar_name,1)
-        self.avatar_clear = self.add_button(row,'연결 해제',self.clear_avatar)
+        self.avatar_clear = self.add_button(row,'선택 지우기',self.clear_avatar)
         output_layout.addLayout(row)
+        row = QHBoxLayout()
+        self.avatar_enabled = QCheckBox('버추얼 사용')
+        self.avatar_enabled.setToolTip('체크를 해제하면 프로그램과 배치를 기억하고 버추얼 캡처만 중지합니다.')
+        self.avatar_enabled.clicked.connect(self.toggle_avatar)
+        row.addWidget(self.avatar_enabled)
         self.avatar_status = QLabel()
         self.avatar_status.setWordWrap(True)
-        output_layout.addWidget(self.avatar_status)
+        row.addWidget(self.avatar_status,1)
+        output_layout.addLayout(row)
         self.recording.avatar.notice.connect(self.avatar_status.setText)
         self.recording.avatar.stopped.connect(self.avatar_status.clear)
         row = QHBoxLayout()
@@ -423,20 +429,32 @@ class Controller(QWidget):
         source = dict(id=uuid4().hex,title=title,exe=exe)
         self.session_windows[source['id']] = hwnd
         self.scenes.items[self.scenes.active]['avatar_source'] = source
+        self.toggle_avatar(True)
+
+    def toggle_avatar(self, enabled):
+        item = self.scenes.items[self.scenes.active]
+        if enabled and not item.get('avatar_source'):
+            self.avatar_enabled.setChecked(False)
+            self.pick_avatar()
+            return
+        item['avatar_enabled'] = enabled
         self.scenes.persist()
-        self.recording.show()
-        self.live = True
+        if enabled:
+            self.recording.show()
+            self.live = True
         self.sync_avatar()
 
     def clear_avatar(self):
         self.scenes.items[self.scenes.active].pop('avatar_source',None)
-        self.scenes.persist()
-        self.sync_avatar()
+        self.toggle_avatar(False)
 
     def sync_avatar(self):
         out = self.recording
-        source = self.scenes.items[self.scenes.active].get('avatar_source')
-        out.avatar_configured = bool(source)
+        item = self.scenes.items[self.scenes.active]
+        source = item.get('avatar_source')
+        enabled = bool(source and item.get('avatar_enabled',False))
+        self.avatar_enabled.setChecked(enabled)
+        out.avatar_configured = enabled
         self.avatar_clear.setEnabled(bool(source))
         name = (' · '.join(filter(None,[Path(source['exe']).name,source['title']]))
                 if source else '미지정')
@@ -445,9 +463,10 @@ class Controller(QWidget):
         self.avatar_name.setToolTip(source['title'] if source else '')
         if out.editor and out.editor.isVisible():
             out.editor.enable_fields()
-        if not source or not self.live:
+        if not enabled or not self.live:
             out.avatar.stop()
-            self.avatar_status.setText('연결 대기' if source else '버추얼 프로그램 창을 선택하면 게임 위에 표시됩니다.')
+            self.avatar_status.setText('연결 대기' if enabled else
+                                      '사용 안 함 · 선택 유지' if source else '사용 안 함')
             return
         matches = [h for h,t in list_windows() if t==source['title'] and executable(h)==source['exe']]
         hwnd = self.session_windows.get(source['id'])

@@ -47,6 +47,10 @@ try:
     c.show()
     s = c.scenes
     out = c.recording
+    assert not c.avatar_enabled.isChecked()
+    with patch('main.QInputDialog.getItem',return_value=('',False)):
+        c.avatar_enabled.click()
+    assert not c.avatar_enabled.isChecked() and out.avatar.capture is None
     def matches(i):
         if out.preview.image is None or out.capture_hwnd!=targets[i]:
             return False
@@ -86,14 +90,31 @@ try:
             assert pixel.red()>pixel.green()+50, pixel.name()
             c.grab().save('artifacts/avatar-picker.png')
             video.save('artifacts/avatar-output.png')
+            game = out.capture
+            c.avatar_enabled.click()
+            assert out.avatar.capture is None and out.capture is game and matches(0)
+            assert s.items[0]['avatar_source'] and not s.items[0]['avatar_enabled']
+            c.grab().save('artifacts/avatar-disabled.png')
+            c.avatar_enabled.click()
+            wait(lambda:out.avatar.image is not None)
+            assert out.avatar.x()==360 and out.capture is game
         else:
-            assert out.avatar.capture is None
+            assert out.avatar.capture is None and not c.avatar_enabled.isChecked()
     s.list.setCurrentRow(0)
     wait(lambda:s.isEnabled() and matches(0))
     wait(lambda:out.avatar.image is not None)
+    assert c.avatar_enabled.isChecked()
     assert out.avatar.x()==360
+    c.avatar_enabled.click()
+    s.mode.setCurrentIndex(1)
+    s.list.setCurrentRow(1)
+    wait(lambda:matches(1))
+    s.list.setCurrentRow(0)
+    wait(lambda:matches(0))
+    assert not c.avatar_enabled.isChecked() and out.avatar.capture is None
+    assert c.avatar_clear.isEnabled()
     c.clear_avatar()
-    assert out.avatar.capture is None and matches(0)
+    assert out.avatar.capture is None and matches(0) and not c.avatar_clear.isEnabled()
     Path('artifacts').mkdir(exist_ok=True)
     c.grab().save('artifacts/switch130.png')
     s.mode.setCurrentIndex(1)
