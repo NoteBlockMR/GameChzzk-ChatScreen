@@ -1,7 +1,7 @@
 """OBS에서 창 하나로 캡처하는 게임 + 오른쪽 채팅 출력 창."""
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from scene import SceneEditor, read_scene, scaled_rect
+from scene import SceneEditor, read_scene, scaled_rect, AVATAR_RECT
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel
 from capture import GameCapture, DesktopRegionCapture, window_state, list_windows, executable
 import time
@@ -30,6 +30,80 @@ class GamePreview(QWidget):
         rect.moveCenter(self.rect().center())
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(rect, self.image)
+
+
+class AvatarLayer(QWidget):
+    """Independent window capture, never fall back to desktop pixels."""
+    notice = Signal(str)
+    stopped = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setStyleSheet('background:transparent')
+        self.capture = self.image = self.hwnd = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.hide()
+
+    def start(self, hwnd):
+        if hwnd == self.hwnd and self.capture and not self.capture.closed:
+            return
+        self.stop()
+        try:
+            self.hwnd = hwnd
+            self.capture = GameCapture(hwnd, alpha=True)
+            self.capture.start()
+        except Exception as exc:
+            self.stop()
+            self.notice.emit(f'버추얼 캡처 실패 · {exc}')
+            return
+        self.started = time.monotonic()
+        self.timer.start(33)
+        self.notice.emit('버추얼 연결 중')
+
+    def tick(self):
+        if self.capture.closed:
+            self.stop()
+            self.notice.emit('버추얼 창 종료 · 다시 선택하세요')
+            return
+        if window_state(self.hwnd):
+            if self.image is not None:
+                self.hide()
+                self.image = None
+                self.notice.emit('버추얼 창을 복원하세요')
+            return
+        frame = self.capture.take_frame()
+        if frame is not None:
+            if self.image is None:
+                self.notice.emit('버추얼 연결됨')
+            self.image = frame
+            self.show()
+            self.update()
+        elif self.image is None and self.started and time.monotonic()-self.started>5:
+            self.started = None
+            self.notice.emit('버추얼 화면 대기 중 · 최소화 여부 확인')
+
+    def paintEvent(self,event):
+        if self.image is not None:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            rect = self.rect()
+            rect.setSize(self.image.size().scaled(self.size(), Qt.KeepAspectRatio))
+            rect.moveCenter(self.rect().center())
+            painter.drawImage(rect,self.image)
+
+    def stop(self):
+        self.hide()
+        self.timer.stop()
+        capture = self.capture
+        self.capture = self.image = self.hwnd = None
+        if capture:
+            self.stopped.emit()
+            try:
+                capture.stop()
+            except Exception as exc:
+                self.notice.emit(f'버추얼 종료 오류 · {exc}')
 
 
 class RecordingWindow(QWidget):
@@ -76,6 +150,8 @@ class RecordingWindow(QWidget):
         self.chat = chat_factory(profile, self.panel)
         panel_layout.addWidget(self.chat, 1)
         self.header = header
+        self.avatar = AvatarLayer(self)
+        self.avatar_configured = False
         self.chat_width = 340
         self.editor = None
         path = settings.value('scene/path', '')
@@ -132,6 +208,7 @@ class RecordingWindow(QWidget):
         self.arrange()
 
     def arrange(self):
+        self.avatar.setGeometry(scaled_rect(self.scene.get('avatar',AVATAR_RECT),self.size()))
         if hasattr(self,'curtain'):
             self.curtain.setGeometry(self.rect())
         if self.path:
@@ -279,6 +356,7 @@ class RecordingWindow(QWidget):
         self.preview.update()
 
     def closeEvent(self, event):
+        self.avatar.stop()
         self.stop_capture()
         for popup in list(self.chat.popups):
             popup.close()

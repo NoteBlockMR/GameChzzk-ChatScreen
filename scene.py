@@ -8,16 +8,20 @@ from PySide6.QtWidgets import (QDialog, QWidget, QPushButton, QLabel, QFileDialo
                                QCheckBox, QSpinBox, QGridLayout, QMessageBox)
 
 
+AVATAR_RECT = [990,570,390,480]
+
+
 def scene_key(path):
     return 'scene/layouts/' + hashlib.sha256(path.encode()).hexdigest()
 
 
 def read_scene(settings, path):
-    default = dict(game=[40, 60, 1400, 960], chat=[1480, 120, 400, 840],
+    default = dict(game=[40, 60, 1400, 960], chat=[1480, 120, 400, 840], avatar=AVATAR_RECT,
                    front=False, stretch=False)
     try:
         data = json.loads(settings.value(scene_key(path), '{}'))
-        for name in ('game', 'chat'):
+        data.setdefault('avatar',AVATAR_RECT)
+        for name in ('game', 'chat','avatar'):
             x, y, w, h = data[name]
             if not (0 <= x <= 1920-w and 0 <= y <= 1080-h and w >= 120 and h >= 80):
                 return default
@@ -42,17 +46,11 @@ class Map(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor('#121627'))
-        if not self.editor.path:
-            if self.editor.chat_preview:
-                p.drawPixmap(self.rect(),self.editor.chat_preview)
-            else:
-                p.setPen(Qt.GlobalColor.white)
-                p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, '기본 좌우 분할 · 배치할 이미지를 선택하세요')
-            return
         ed = self.editor
-        if not ed.front.isChecked():
+        if ed.path and not ed.front.isChecked():
             p.drawPixmap(self.rect(), ed.image)
-        game = scaled_rect(ed.values()['game'], self.size())
+        game = scaled_rect(ed.values()['game'], self.size()) if ed.path else scaled_rect(
+            [0,0,1920*(1-ed.output.chat_width/ed.output.width()),1080],self.size())
         p.fillRect(game,QColor('#080c12'))
         frame = ed.output.preview.image
         if frame is not None:
@@ -64,17 +62,28 @@ class Map(QWidget):
         else:
             p.setPen(QColor('#adb7d5'))
             p.drawText(game,Qt.AlignCenter,'게임 연결 대기 중')
-        if ed.front.isChecked():
+        if ed.path and ed.front.isChecked():
             p.drawPixmap(self.rect(), ed.image)
         if ed.chat_preview:
-            area = scaled_rect(ed.values()['chat'], self.size())
+            area = (scaled_rect(ed.values()['chat'], self.size()) if ed.path
+                    else QRect(game.width(),0,self.width()-game.width(),self.height()))
             size = ed.chat_preview.size().scaled(area.size(),Qt.KeepAspectRatioByExpanding)
             p.save()
             p.setClipRect(area)
             p.drawPixmap(area.left(),area.bottom()-size.height()+1,
                          ed.chat_preview.scaled(size,Qt.IgnoreAspectRatio,Qt.SmoothTransformation))
             p.restore()
-        for key, title, color in [('game','게임','#34e5de'), ('chat','채팅','#ff77bc')]:
+        layers = [('game','게임','#34e5de'), ('chat','채팅','#ff77bc')] if ed.path else []
+        if ed.output.avatar_configured:
+            frame = ed.output.avatar.image
+            if frame is not None:
+                area = scaled_rect(ed.values()['avatar'],self.size())
+                target = QRect(area)
+                target.setSize(frame.size().scaled(area.size(),Qt.KeepAspectRatio))
+                target.moveCenter(area.center())
+                p.drawImage(target,frame)
+            layers.append(('avatar','버추얼','#ffcc66'))
+        for key, title, color in layers:
             r = scaled_rect(self.editor.values()[key], self.size())
             tint = QColor(color)
             p.setPen(tint)
@@ -82,14 +91,14 @@ class Map(QWidget):
             tint.setAlpha(55)
             p.fillRect(r, tint)
             p.fillRect(r.right()-10, r.bottom()-10, 11, 11, QColor(color))
-            p.fillRect(r.x(), r.y(), 40, 24, QColor('#121627'))
+            p.fillRect(r.x(), r.y(), 52, 24, QColor('#121627'))
             p.drawText(r.x()+5, r.y()+17, title)
 
     def mousePressEvent(self, event):
-        if not self.editor.path:
-            return
         pos = event.position().toPoint()
-        for key in ('chat', 'game'):
+        for key in ('avatar','chat', 'game'):
+            if not self.editor.fields[key][0].isEnabled():
+                continue
             values = self.editor.values()[key]
             r = scaled_rect(values, self.size())
             if r.contains(pos) and not self.editor.locks[key].isChecked():
@@ -132,7 +141,7 @@ class SceneEditor(QDialog):
         for col, title in enumerate(['X','Y','너비','높이'],1):
             grid.addWidget(QLabel(title),3,col)
         self.fields = {}
-        for row, key, title in [(4,'game','게임'),(5,'chat','채팅')]:
+        for row, key, title in [(4,'game','게임'),(5,'chat','채팅'),(6,'avatar','버추얼')]:
             grid.addWidget(QLabel(title),row,0)
             self.fields[key] = []
             for col, low in enumerate([0,0,120,80],1):
@@ -143,30 +152,30 @@ class SceneEditor(QDialog):
                 self.fields[key].append(box)
         self.front = QCheckBox('이미지를 게임 위에 표시 (투명 PNG)')
         self.stretch = QCheckBox('게임을 영역에 맞게 늘리기')
-        grid.addWidget(self.front,6,0,1,3)
-        grid.addWidget(self.stretch,6,3,1,2)
+        grid.addWidget(self.front,7,0,1,3)
+        grid.addWidget(self.stretch,7,3,1,2)
         for col, title, action in [(3,'취소',self.reject),(4,'적용 및 저장',self.save)]:
             button = QPushButton(title)
             button.clicked.connect(action)
-            grid.addWidget(button,7,col)
+            grid.addWidget(button,8,col)
         self.chat_preview = None
         self.history = []
         self.busy = False
         self.locks = {}
-        for key,row in [('game',4),('chat',5)]:
+        for key,row in [('game',4),('chat',5),('avatar',6)]:
             lock = QCheckBox('잠금')
             self.locks[key] = lock
             lock.toggled.connect(self.enable_fields)
             grid.addWidget(lock,row,5)
         self.ratio = QCheckBox('게임 16:9 고정')
         self.ratio.toggled.connect(self.toggle_ratio)
-        grid.addWidget(self.ratio,7,0,1,2)
+        grid.addWidget(self.ratio,8,0,1,2)
         self.detect = QPushButton('투명 영역 찾기')
         self.detect.clicked.connect(self.auto_fit)
-        grid.addWidget(self.detect,7,2)
+        grid.addWidget(self.detect,8,2)
         self.undo_btn = QPushButton('실행 취소')
         self.undo_btn.clicked.connect(self.undo)
-        grid.addWidget(self.undo_btn,7,5)
+        grid.addWidget(self.undo_btn,8,5)
         self.undo_key = QShortcut(QKeySequence.StandardKey.Undo,self)
         self.undo_key.activated.connect(self.undo)
         self.timer = QTimer(self)
@@ -198,13 +207,15 @@ class SceneEditor(QDialog):
         if self.path:
             chat = self.output.chat
             self.chat_preview = chat.grab() if chat.messages else None
-        elif not self.output.path:
-            self.chat_preview = self.output.grab()
+        else:
+            self.chat_preview = self.output.panel.grab()
         self.canvas.update()
 
     def enable_fields(self):
         for key,boxes in self.fields.items():
-            enabled = bool(self.path) and not self.locks[key].isChecked()
+            available = self.output.avatar_configured if key=='avatar' else bool(self.path)
+            self.locks[key].setEnabled(available)
+            enabled = available and not self.locks[key].isChecked()
             for box in boxes:
                 box.setEnabled(enabled)
         game = self.fields['game'][0].isEnabled()
@@ -272,7 +283,7 @@ class SceneEditor(QDialog):
         scene = scene or read_scene(self.output.settings,path)
         self.history.clear()
         self.chat_preview = None
-        self.assign({k:scene[k] for k in self.fields})
+        self.assign({k:scene.get(k,AVATAR_RECT) for k in self.fields})
         self.busy = True
         for key,box in self.locks.items():
             box.setChecked(scene.get(key+'_locked',False))
@@ -308,7 +319,7 @@ class SceneEditor(QDialog):
     def save(self):
         scene = dict(self.values(), front=self.front.isChecked(), stretch=self.stretch.isChecked(),
                      ratio=self.ratio.isChecked(),game_locked=self.locks['game'].isChecked(),
-                     chat_locked=self.locks['chat'].isChecked())
+                     chat_locked=self.locks['chat'].isChecked(),avatar_locked=self.locks['avatar'].isChecked())
         self.output.settings.setValue('scene/path', self.path)
         if self.path:
             self.output.settings.setValue(scene_key(self.path), json.dumps(scene))

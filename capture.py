@@ -64,7 +64,9 @@ def list_windows() -> list[tuple[int, str]]:
 
 
 class GameCapture:
-    def __init__(self, hwnd: int, interval=33):
+    def __init__(self, hwnd: int, interval=33, *, alpha=False):
+        pixel_format = (QImage.Format.Format_ARGB32_Premultiplied if alpha
+                        else QImage.Format.Format_RGB32)
         self.lock = threading.Lock()
         self.image = None
         self.closed = False
@@ -81,7 +83,7 @@ class GameCapture:
                 # adapter requires a contiguous memoryview.
                 data = frame.frame_buffer.copy(order="C")
                 image = QImage(data.data, frame.width, frame.height, data.strides[0],
-                               QImage.Format.Format_RGB32).copy()
+                               pixel_format).copy()
                 with self.lock:
                     self.image = image
             except Exception as exc:

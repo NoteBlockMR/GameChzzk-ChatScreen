@@ -1,11 +1,12 @@
 """Capture two distinct Windows targets across scene transitions."""
 import sys
 from pathlib import Path
+from unittest.mock import patch
 import time
 import subprocess
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import shiboken6
-from PySide6.QtCore import QSettings,QTemporaryDir
+from PySide6.QtCore import QSettings,QTemporaryDir,QPoint,Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QWidget
 from PySide6.QtWebEngineCore import QWebEngineProfile
@@ -59,8 +60,40 @@ try:
         c.capture_mode.setCurrentIndex(1)
         c.open_recording()
         wait(lambda:matches(i))
+        if i==0:
+            def pick(parent,title,label,choices,*args):
+                return next(item for item in choices if '테스트 게임 B' in item),True
+            with patch('main.QInputDialog.getItem',side_effect=pick):
+                c.pick_avatar()
+            wait(lambda:out.avatar.image is not None)
+            assert out.avatar.hwnd==targets[1] and matches(0)
+            out.edit_scene()
+            editor = out.editor
+            assert editor.fields['avatar'][0].isEnabled()
+            QTest.qWait(150)
+            QTest.mousePress(editor.canvas,Qt.LeftButton,pos=QPoint(360,220))
+            QTest.mouseMove(editor.canvas,QPoint(210,130))
+            QTest.mouseRelease(editor.canvas,Qt.LeftButton,pos=QPoint(210,130))
+            assert editor.values()['avatar']==[540,300,390,480]
+            QTest.qWait(450)
+            Path('artifacts').mkdir(exist_ok=True)
+            editor.grab().save('artifacts/avatar-editor.png')
+            editor.save()
+            assert out.avatar.x()==360
+            QTest.qWait(200)
+            video = out.grab().toImage()
+            pixel = video.pixelColor(out.avatar.geometry().center())
+            assert pixel.red()>pixel.green()+50, pixel.name()
+            c.grab().save('artifacts/avatar-picker.png')
+            video.save('artifacts/avatar-output.png')
+        else:
+            assert out.avatar.capture is None
     s.list.setCurrentRow(0)
     wait(lambda:s.isEnabled() and matches(0))
+    wait(lambda:out.avatar.image is not None)
+    assert out.avatar.x()==360
+    c.clear_avatar()
+    assert out.avatar.capture is None and matches(0)
     Path('artifacts').mkdir(exist_ok=True)
     c.grab().save('artifacts/switch130.png')
     s.mode.setCurrentIndex(1)

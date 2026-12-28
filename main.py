@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QSettings, QStandardPaths, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QSlider, QSizeGrip, QComboBox, QGroupBox, QSpinBox,
-    QTabWidget, QSystemTrayIcon, QMenu, QStyle, QFontComboBox, QDialog)
+    QTabWidget, QSystemTrayIcon, QMenu, QStyle, QFontComboBox, QDialog, QInputDialog)
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QColor, QFont, QFontDatabase
@@ -200,6 +200,18 @@ class Controller(QWidget):
         self.add_button(row, '창 목록 새로고침', self.refresh_game_windows)
         output_layout.addLayout(row)
         row = QHBoxLayout()
+        self.add_button(row,'버추얼 화면 선택',self.pick_avatar)
+        self.avatar_name = QLabel('미지정')
+        self.avatar_name.setMinimumWidth(0)
+        row.addWidget(self.avatar_name,1)
+        self.avatar_clear = self.add_button(row,'연결 해제',self.clear_avatar)
+        output_layout.addLayout(row)
+        self.avatar_status = QLabel()
+        self.avatar_status.setWordWrap(True)
+        output_layout.addWidget(self.avatar_status)
+        self.recording.avatar.notice.connect(self.avatar_status.setText)
+        self.recording.avatar.stopped.connect(self.avatar_status.clear)
+        row = QHBoxLayout()
         row.addWidget(QLabel('캡처 방식'))
         self.capture_mode = QComboBox()
         self.capture_mode.addItem('자동 (실패 시 화면 영역 캡처)', 'auto')
@@ -385,8 +397,68 @@ class Controller(QWidget):
 
     def stop_recording(self):
         self.live = False
+        self.recording.avatar.stop()
+        self.avatar_status.clear()
         self.recording.stop_capture()
         self.capture_method_label.setText('캡처 중지됨')
+
+    def pick_avatar(self):
+        from uuid import uuid4
+        choices = {}
+        for hwnd,title in list_windows():
+            exe = executable(hwnd)
+            program = Path(exe).name or '프로그램'
+            label = f'{program}  ·  {title}'
+            if label in choices:
+                label += f'  ({hwnd})'
+            choices[label] = (hwnd,title,exe)
+        if not choices:
+            self.avatar_status.setText('버추얼 프로그램을 먼저 실행하세요.')
+            return
+        label,ok = QInputDialog.getItem(self,'버추얼 화면 선택','실행 중인 프로그램 · 창 제목',
+                                       sorted(choices,key=str.casefold),0,False)
+        if not ok:
+            return
+        hwnd,title,exe = choices[label]
+        source = dict(id=uuid4().hex,title=title,exe=exe)
+        self.session_windows[source['id']] = hwnd
+        self.scenes.items[self.scenes.active]['avatar_source'] = source
+        self.scenes.persist()
+        self.recording.show()
+        self.live = True
+        self.sync_avatar()
+
+    def clear_avatar(self):
+        self.scenes.items[self.scenes.active].pop('avatar_source',None)
+        self.scenes.persist()
+        self.sync_avatar()
+
+    def sync_avatar(self):
+        out = self.recording
+        source = self.scenes.items[self.scenes.active].get('avatar_source')
+        out.avatar_configured = bool(source)
+        self.avatar_clear.setEnabled(bool(source))
+        name = (' · '.join(filter(None,[Path(source['exe']).name,source['title']]))
+                if source else '미지정')
+        self.avatar_name.setTextFormat(Qt.PlainText)
+        self.avatar_name.setText(self.avatar_name.fontMetrics().elidedText(name,Qt.ElideMiddle,180))
+        self.avatar_name.setToolTip(source['title'] if source else '')
+        if out.editor and out.editor.isVisible():
+            out.editor.enable_fields()
+        if not source or not self.live:
+            out.avatar.stop()
+            self.avatar_status.setText('연결 대기' if source else '버추얼 프로그램 창을 선택하면 게임 위에 표시됩니다.')
+            return
+        matches = [h for h,t in list_windows() if t==source['title'] and executable(h)==source['exe']]
+        hwnd = self.session_windows.get(source['id'])
+        if hwnd not in matches:
+            hwnd = matches[0] if source['exe'] and len(matches)==1 else None
+        if hwnd is None:
+            out.avatar.stop()
+            self.avatar_status.setText('버추얼 창을 식별할 수 없습니다. 다시 선택하세요.')
+            return
+        self.session_windows[source['id']] = hwnd
+        out.avatar.start(hwnd)
 
     def switch_source(self):
         item = self.scenes.items[self.scenes.active]
@@ -397,6 +469,7 @@ class Controller(QWidget):
         self.capture_mode.setCurrentIndex(max(0,self.capture_mode.findData(source.get('mode','auto'))))
         if not self.recording.isVisible():
             self.live = False
+        self.sync_avatar()
         if not self.live:
             self.capture_method_label.setText('게임을 선택한 후 연결 버튼을 누르세요.')
             return
@@ -511,6 +584,7 @@ class Controller(QWidget):
             self.scenes.items[self.scenes.active]['source'] = source
             self.scenes.sync()
             self.live = True
+            self.sync_avatar()
 
     def return_to_game(self):
         hwnd = getattr(self.recording, 'capture_hwnd', None) or self.game_windows.currentData()
