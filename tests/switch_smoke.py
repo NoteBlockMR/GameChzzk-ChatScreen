@@ -113,6 +113,18 @@ try:
     wait(lambda:matches(0))
     assert not c.avatar_enabled.isChecked() and out.avatar.capture is None
     assert c.avatar_clear.isEnabled()
+    # Enabling just the avatar after a full stop must never restart the game.
+    c.stop_recording()
+    c.avatar_enabled.click()
+    wait(lambda:out.avatar.image is not None)
+    assert out.capture is None
+    s.list.setCurrentRow(1)
+    assert out.capture is None and out.avatar.capture is None
+    s.list.setCurrentRow(0)
+    wait(lambda:out.avatar.image is not None)
+    assert out.capture is None
+    c.open_recording()
+    wait(lambda:matches(0))
     c.clear_avatar()
     assert out.avatar.capture is None and matches(0) and not c.avatar_clear.isEnabled()
     Path('artifacts').mkdir(exist_ok=True)

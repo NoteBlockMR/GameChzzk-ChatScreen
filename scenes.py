@@ -5,7 +5,32 @@ from PySide6.QtCore import Qt, QVariantAnimation, QEasingCurve, Signal, QTimer
 from PySide6.QtGui import QPainter, QColor, QPixmap
 from PySide6.QtWidgets import (QWidget, QListWidget, QVBoxLayout, QPushButton, QHBoxLayout,
                                QSpinBox, QLabel, QInputDialog, QMessageBox, QComboBox)
-from scene import read_scene
+from scene import read_scene, valid_layout
+
+
+def restore_items(raw):
+    try:
+        items = json.loads(raw)
+    except (ValueError,TypeError):
+        return []
+    if not isinstance(items,list):
+        return []
+    for index,item in enumerate(items):
+        if not isinstance(item,dict):
+            item = items[index] = {}
+        if not isinstance(item.get('name'),str) or not item['name'].strip():
+            item['name'] = f'{index+1}번 화면'
+        if not isinstance(item.get('path'),str):
+            item['path'] = ''
+        item['scene'] = valid_layout(item.get('scene'))
+        for key in ('source','avatar_source'):
+            source = item.get(key)
+            if (not isinstance(source,dict) or
+                    not all(isinstance(source.get(k),str) for k in ('title','exe','id')) or
+                    (key=='source' and source.get('mode') not in ('auto','window','desktop'))):
+                item.pop(key,None)
+        item['avatar_enabled'] = bool(item.get('avatar_source')) and item.get('avatar_enabled') is True
+    return items
 
 
 class Curtain(QWidget):
@@ -70,10 +95,10 @@ class Scenes(QWidget):
         self.note = QLabel()
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
-        try:
-            self.items = json.loads(s.value('scenes/items','[]'))
-        except ValueError:
-            self.items = []
+        raw = s.value('scenes/items','[]')
+        self.items = restore_items(raw)
+        if not self.items and raw and raw!='[]':
+            s.setValue('scenes/unreadable',raw)
         if not self.items:
             self.items = [dict(name='1번 화면',path=output.path,scene=output.scene), self.blank('2번 화면')]
         self.active = min(len(self.items)-1,max(0,s.value('scenes/index',0,type=int)))
@@ -151,10 +176,6 @@ class Scenes(QWidget):
         item = self.items[index]
         path = item['path']
         art = QPixmap(path) if path else QPixmap()
-        if path and art.isNull() and not instant:
-            self.sync()
-            self.note.setText('이미지를 찾을 수 없습니다. 원래 경로에 파일을 복원하세요.')
-            return
         if self.output.editor and self.output.editor.isVisible():
             self.output.editor.reject()
         self.pending = (index,path if not art.isNull() else '',art,item['scene'])

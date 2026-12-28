@@ -16,18 +16,26 @@ def scene_key(path):
 
 
 def read_scene(settings, path):
-    default = dict(game=[40, 60, 1400, 960], chat=[1480, 120, 400, 840], avatar=AVATAR_RECT,
-                   front=False, stretch=False)
     try:
         data = json.loads(settings.value(scene_key(path), '{}'))
-        data.setdefault('avatar',AVATAR_RECT)
-        for name in ('game', 'chat','avatar'):
-            x, y, w, h = data[name]
-            if not (0 <= x <= 1920-w and 0 <= y <= 1080-h and w >= 120 and h >= 80):
-                return default
-        return {**default, **data}
-    except (KeyError, ValueError, TypeError):
-        return default
+    except (ValueError, TypeError):
+        data = {}
+    return valid_layout(data)
+
+
+def valid_layout(data):
+    result = dict(game=[40,60,1400,960],chat=[1480,120,400,840],avatar=AVATAR_RECT.copy(),
+                  front=False,stretch=False)
+    if isinstance(data,dict):
+        for key in ('game','chat','avatar'):
+            rect = data.get(key)
+            if isinstance(rect,list) and len(rect)==4 and all(type(v) is int for v in rect):
+                x,y,w,h = rect
+                if 0<=x<=1920-w and 0<=y<=1080-h and w>=120 and h>=80:
+                    result[key] = rect
+        for key in ('front','stretch','ratio','game_locked','chat_locked','avatar_locked'):
+            result[key] = data.get(key) is True
+    return result
 
 
 def scaled_rect(values, size):

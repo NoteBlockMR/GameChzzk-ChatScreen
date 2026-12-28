@@ -158,6 +158,8 @@ class CustomChatPanel(QWidget):
         self._render()
 
     def _starting(self):
+        self.changed_at = time.monotonic()
+        self.empty.setText('대화가 모이는 곳\n채널 연결 후 메시지를 기다리고 있어요')
         self._health('loading' if self.target_url else 'idle')
         self.seen_at.clear()
         self.generation += 1
@@ -182,6 +184,12 @@ class CustomChatPanel(QWidget):
         if not self.target_url or self.dialog.isVisible() or getattr(self,'auth_busy',False):
             return
         elapsed = time.monotonic()-self.changed_at
+        if ((self.health == 'loading' and elapsed >= 30) or
+                (self.pending and time.monotonic()-self.poll_started >= 10)):
+            # Discard replies from the stalled document before retrying.
+            self._starting()
+            self._loaded(False)
+            return
         if self.health == 'open' and elapsed >= 30:
             self.retries = 0
         if self.health in ('closed','failed') and self.retries < 3 and elapsed >= (5,15,45)[self.retries]:
@@ -196,6 +204,7 @@ class CustomChatPanel(QWidget):
         if self.pending:
             return
         self.pending = True
+        self.poll_started = time.monotonic()
         generation = self.generation
         def receive(raw):
             if generation != self.generation:

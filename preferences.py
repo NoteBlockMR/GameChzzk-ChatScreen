@@ -5,7 +5,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtWidgets import (QLabel,QCheckBox,QWidget,QVBoxLayout,QPushButton,QComboBox)
 
-VERSION = '1.4.0'
+VERSION = '1.4.1'
 REPO = 'NoteBlockMR/GameChzzk-ChatScreen'
 
 

@@ -286,6 +286,8 @@ class Controller(QWidget):
         tools.addWidget(self.scenes,1)
         tools.addWidget(group,1)
         self.live = False
+        self.avatar_live = False
+        self.recording.output_closed.connect(self.capture_stopped)
         self.session_windows = {}
         self.scenes.switched.connect(self.switch_source)
         self.scenes.transitioning.connect(group.setDisabled)
@@ -402,10 +404,13 @@ class Controller(QWidget):
                 combo.setCurrentIndex(matches[0])
 
     def stop_recording(self):
-        self.live = False
         self.recording.avatar.stop()
-        self.avatar_status.clear()
         self.recording.stop_capture()
+        self.capture_stopped()
+
+    def capture_stopped(self):
+        self.live = self.avatar_live = False
+        self.avatar_status.setText('연결 대기' if self.avatar_enabled.isChecked() else '사용 안 함')
         self.capture_method_label.setText('캡처 중지됨')
 
     def pick_avatar(self):
@@ -441,7 +446,7 @@ class Controller(QWidget):
         self.scenes.persist()
         if enabled:
             self.recording.show()
-            self.live = True
+        self.avatar_live = enabled or self.live
         self.sync_avatar()
 
     def clear_avatar(self):
@@ -463,7 +468,7 @@ class Controller(QWidget):
         self.avatar_name.setToolTip(source['title'] if source else '')
         if out.editor and out.editor.isVisible():
             out.editor.enable_fields()
-        if not enabled or not self.live:
+        if not enabled or not self.avatar_live:
             out.avatar.stop()
             self.avatar_status.setText('연결 대기' if enabled else
                                       '사용 안 함 · 선택 유지' if source else '사용 안 함')
@@ -487,7 +492,7 @@ class Controller(QWidget):
         source = item.get('source',{})
         self.capture_mode.setCurrentIndex(max(0,self.capture_mode.findData(source.get('mode','auto'))))
         if not self.recording.isVisible():
-            self.live = False
+            self.live = self.avatar_live = False
         self.sync_avatar()
         if not self.live:
             self.capture_method_label.setText('게임을 선택한 후 연결 버튼을 누르세요.')
@@ -602,7 +607,7 @@ class Controller(QWidget):
             self.session_windows[source['id']] = hwnd
             self.scenes.items[self.scenes.active]['source'] = source
             self.scenes.sync()
-            self.live = True
+            self.live = self.avatar_live = True
             self.sync_avatar()
 
     def return_to_game(self):

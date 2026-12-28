@@ -133,6 +133,15 @@ class DesignPanel(QWidget):
             self.options = {**DEFAULT, **json.loads(controller.settings.value('design','{}'))}
         except (ValueError,TypeError):
             self.options = DEFAULT.copy()
+        for key,default in DEFAULT.items():
+            if type(self.options[key]) is not type(default):
+                self.options[key] = default
+        for key,maximum in [('style',len(STYLES)-1),('opacity',100),('lifetime',3600)]:
+            if not 0<=self.options[key]<=maximum:
+                self.options[key] = DEFAULT[key]
+        for key in ('nick','text','bg'):
+            color = QColor(self.options[key])
+            self.options[key] = color.name() if color.isValid() else DEFAULT[key]
         grid = QGridLayout(self)
         self.style_box = QComboBox()
         self.style_box.addItems(STYLES)

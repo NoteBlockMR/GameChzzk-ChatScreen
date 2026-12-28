@@ -107,6 +107,7 @@ class AvatarLayer(QWidget):
 
 
 class RecordingWindow(QWidget):
+    output_closed = Signal()
     scene_saved = Signal()
     scene_changed = Signal(bool)
     status = Signal(str)
@@ -358,6 +359,7 @@ class RecordingWindow(QWidget):
     def closeEvent(self, event):
         self.avatar.stop()
         self.stop_capture()
+        self.output_closed.emit()
         for popup in list(self.chat.popups):
             popup.close()
         self.status.emit('녹화용 창을 닫았습니다. 게임 연결 버튼으로 다시 열 수 있습니다.')
