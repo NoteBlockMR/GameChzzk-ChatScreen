@@ -1,7 +1,8 @@
 """OBS에서 창 하나로 캡처하는 게임 + 오른쪽 채팅 출력 창."""
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from scene import SceneEditor, read_scene, scaled_rect
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel
 from capture import GameCapture, DesktopRegionCapture, window_state
 import time
 from channel import chat_url
@@ -23,7 +24,7 @@ class GamePreview(QWidget):
             painter.drawText(self.rect().adjusted(25, 25, -25, -25),
                              Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.message)
             return
-        size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        size = self.image.size().scaled(self.size(), self.aspect)
         rect = self.rect()
         rect.setSize(size)
         rect.moveCenter(self.rect().center())
@@ -32,6 +33,7 @@ class GamePreview(QWidget):
 
 
 class RecordingWindow(QWidget):
+    scene_changed = Signal(bool)
     status = Signal(str)
     capture_method_changed = Signal(str)
 
@@ -45,15 +47,17 @@ class RecordingWindow(QWidget):
         self.channel = ''
         self.frame_count = 0
         self.elapsed_ticks = 0
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        self.setObjectName('recording')
+        self.setStyleSheet('#recording {background:#080c12}')
+        self.art = QLabel(self)
+        self.art.setStyleSheet('background:transparent')
+        self.art.setScaledContents(True)
+        self.art.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.preview = GamePreview()
-        layout.addWidget(self.preview, 1)
-        self.panel = QWidget()
+        self.preview.setParent(self)
+        self.panel = QWidget(self)
         self.panel.setObjectName('chatPanel')
         self.panel.setStyleSheet('#chatPanel { background:#0e1020; border-left:1px solid #38334f; }')
-        self.panel.setFixedWidth(340)
         panel_layout = QVBoxLayout(self.panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.setSpacing(0)
@@ -70,7 +74,12 @@ class RecordingWindow(QWidget):
         panel_layout.addWidget(header)
         self.chat = chat_factory(profile, self.panel)
         panel_layout.addWidget(self.chat, 1)
-        layout.addWidget(self.panel)
+        self.header = header
+        self.chat_width = 340
+        self.editor = None
+        path = settings.value('scene/path', '')
+        pixmap = QPixmap(path) if path else QPixmap()
+        self.apply_scene(path if not pixmap.isNull() else '', pixmap, read_scene(settings, path))
         apply_chat_theme(self.chat)
         self.chat.setHtml('<html lang="ko"><body style="background:#101923;color:#9aafc1;font:16px sans-serif;padding:30px;line-height:1.8">채널을 연결하면<br>이곳에 채팅이 표시됩니다.</body></html>')
         self.chat.loadFinished.connect(self.chat_loaded)
@@ -78,9 +87,9 @@ class RecordingWindow(QWidget):
         self.timer.setInterval(33)
         self.timer.timeout.connect(self.update_frame)
 
-    def set_channel(self, channel):
+    def set_channel(self, channel, *, reconnect=False):
         url = chat_url(channel)
-        if channel != self.channel:
+        if reconnect or channel != self.channel:
             self.channel = channel
             self.chat.load(QUrl(url))
 
@@ -89,7 +98,43 @@ class RecordingWindow(QWidget):
             self.status.emit('녹화용 채팅 페이지 로드 완료' if ok else '녹화용 채팅 로드 실패 · 새로고침하세요.')
 
     def set_chat_width(self, width):
-        self.panel.setFixedWidth(max(280, min(500, int(width))))
+        self.chat_width = max(280, min(500, int(width)))
+        self.arrange()
+
+    def edit_scene(self):
+        if self.editor is None:
+            self.editor = SceneEditor(self)
+        self.editor.open_editor()
+
+    def apply_scene(self, path, pixmap, scene):
+        self.path, self.scene = path, scene
+        self.scene_changed.emit(bool(path))
+        self.art.setPixmap(pixmap)
+        self.art.setVisible(bool(path))
+        self.art.stackUnder(self.panel if path and scene['front'] else self.preview)
+        self.header.setVisible(not path)
+        self.panel.setStyleSheet('background:transparent' if path else
+                                 '#chatPanel { background:#0e1020; border-left:1px solid #38334f; }')
+        self.chat.set_overlay_style(bool(path))
+        self.preview.setMinimumWidth(0 if path else 240)
+        self.preview.aspect = (Qt.AspectRatioMode.IgnoreAspectRatio if path and scene['stretch']
+                               else Qt.AspectRatioMode.KeepAspectRatio)
+        self.preview.update()
+        self.arrange()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def arrange(self):
+        if self.path:
+            self.art.setGeometry(self.rect())
+            self.preview.setGeometry(scaled_rect(self.scene['game'], self.size()))
+            self.panel.setGeometry(scaled_rect(self.scene['chat'], self.size()))
+        else:
+            split = self.width() - self.chat_width
+            self.preview.setGeometry(0, 0, split, self.height())
+            self.panel.setGeometry(split, 0, self.chat_width, self.height())
 
     def set_font_size(self, size):
         apply_chat_theme(self.chat, size)
@@ -98,9 +143,8 @@ class RecordingWindow(QWidget):
         self.stop_capture()
         self.capture_hwnd = hwnd
         self.capture_mode = mode
-        self.capture_started = time.monotonic()
         self.timeout_reported = False
-        self.last_frame_at = self.capture_started
+        self.waiting_message = ''
         try:
             state = window_state(hwnd)
             if state:
@@ -119,6 +163,7 @@ class RecordingWindow(QWidget):
         self.elapsed_ticks = 0
         self.preview.message = '게임 연결 중…\n게임 창을 최소화하지 마세요.'
         self.preview.update()
+        self.last_frame_at = time.monotonic()
         self.timer.start()
         self.capture_method_changed.emit('화면 영역 캡처 · 게임을 맨 앞으로 두세요' if mode == 'desktop' else 'Windows 게임 창 캡처')
         self.status.emit('게임 연결 중 · OBS에서 녹화용 창을 윈도우 캡처로 선택하세요.')
@@ -130,26 +175,43 @@ class RecordingWindow(QWidget):
         if self.capture.closed:
             message = self.capture.error or '게임 창이 닫혔거나 캡처가 종료되었습니다.'
             self.stop_capture()
+            self.preview.message = message
             self.status.emit(message)
             return
         self.elapsed_ticks += 1
         waiting = getattr(self.capture, 'waiting', '') or window_state(self.capture_hwnd)
         if waiting:
+            if self.waiting_message == waiting:
+                return
+            self.waiting_message = waiting
             self.preview.image = None
             self.preview.message = waiting
             self.preview.update()
             self.status.emit(waiting)
             return
+        if self.waiting_message:
+            self.waiting_message = ''
+            self.timeout_reported = False
+            self.last_frame_at = time.monotonic()
+            self.preview.message = '게임 화면을 기다리고 있습니다'
+            self.preview.update()
+            self.status.emit(self.preview.message)
         image = self.capture.take_frame()
         if image is not None:
+            resumed = self.preview.image is None or self.timeout_reported
+            self.timeout_reported = False
             self.preview.image = image
             self.preview.update()
             self.frame_count += 1
             self.last_frame_at = time.monotonic()
-            if self.frame_count == 1:
+            if resumed:
                 self.status.emit('게임 화면 수신 중 · 실제 게임 조작은 원래 게임 창에서 하세요.')
-        elif not self.timeout_reported and self.frame_count == 0 and time.monotonic() - self.capture_started >= 5:
+        elif not self.timeout_reported and time.monotonic() - self.last_frame_at >= 5:
             self.timeout_reported = True
+            if self.frame_count:
+                # Static windows may legitimately stop producing frames.
+                self.status.emit('5초 동안 새 화면이 없습니다. 게임이 움직여도 화면이 멈춰 있으면 다시 연결하세요.')
+                return
             if self.capture_mode == 'auto':
                 self.start_capture(self.capture_hwnd, 'desktop')
                 return

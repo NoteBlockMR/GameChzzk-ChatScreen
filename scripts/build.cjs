@@ -12,19 +12,26 @@ const crypto = require('node:crypto');
   const paths = await packager({
     dir: path.join(root, 'desktop'), name: 'ChzzkChatLounge',
     platform: 'win32', arch: 'x64', electronVersion: '44.9.0',
-    out: process.env.CHZZK_BUILD_OUTPUT ? path.resolve(process.env.CHZZK_BUILD_OUTPUT) : path.join(root, 'dist', '1.1.7'), overwrite: true, asar: true,
-    appVersion: '1.1.7', buildVersion: '1.1.7',
+    out: process.env.CHZZK_BUILD_OUTPUT ? path.resolve(process.env.CHZZK_BUILD_OUTPUT) : path.join(root, 'dist', '1.1.8'), overwrite: true, asar: true,
+    appVersion: '1.1.8', buildVersion: '1.1.8',
     executableName: 'ChzzkChatLounge',
     win32metadata: { ProductName: 'CHZZK Chat Lounge', FileDescription: 'CHZZK game capture and chat overlay', InternalName: 'ChzzkChatLounge' }
   });
   const output = paths[0];
   const resources = path.join(output, 'resources');
   const filter = source => !source.split(path.sep).some(part => ['__pycache__', '.git'].includes(part));
-  await fs.cp(runtime, path.join(resources, 'python'), { recursive: true, dereference: true, filter });
+  // Only ship the interpreter and standard library, never global packages or local scripts.
+  for (const entry of await fs.readdir(runtime)) {
+    if (!/^(Lib|DLLs|LICENSE.txt|pythonw?\.exe|python3(\d+)?\.dll|vcruntime[\w]+\.dll)$/i.test(entry)) continue;
+    await fs.cp(path.join(runtime, entry), path.join(resources, 'python', entry), {
+      recursive: true, dereference: true,
+      filter: source => filter(source) && !['site-packages', 'test', 'idlelib', 'ensurepip'].includes(path.basename(source))
+    });
+  }
   await fs.cp(path.join(root, '.venv', 'Lib', 'site-packages'), path.join(resources, 'python', 'Lib', 'site-packages'), { recursive: true, dereference: true, filter });
   const backend = path.join(resources, 'backend');
   await fs.mkdir(backend, { recursive: true });
-  for (const name of ['main.py', 'custom_chat.py', 'capture.py', 'channel.py', 'chat_theme.py', 'hotkeys.py', 'recording.py', 'moderation.py', 'moderation.js']) {
+  for (const name of ['main.py', 'custom_chat.py', 'capture.py', 'channel.py', 'chat_theme.py', 'hotkeys.py', 'recording.py', 'scene.py', 'moderation.py', 'moderation.js']) {
     await fs.copyFile(path.join(root, name), path.join(backend, name));
   }
   await fs.copyFile(path.join(root, 'scripts', 'bootstrap.py'), path.join(backend, 'bootstrap.py'));

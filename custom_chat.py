@@ -81,6 +81,14 @@ class CustomChatPanel(QWidget):
         self.timer.timeout.connect(self._poll)
         self.timer.start()
 
+    def set_overlay_style(self, enabled):
+        if not hasattr(self, 'normal_style'):
+            self.normal_style = self.scroll.styleSheet()
+        self.scroll.setStyleSheet(self.normal_style.replace('#101321', 'transparent')
+                                  if enabled else self.normal_style)
+        self.scroll.viewport().setAutoFillBackground(not enabled)
+        self.feed.setAutoFillBackground(not enabled)
+
     def page(self):
         return self.source.page()
 
@@ -118,6 +126,7 @@ class CustomChatPanel(QWidget):
 
     def _starting(self):
         self.generation += 1
+        self.pending = False
         self.messages = []
         self._render()
 
@@ -132,9 +141,9 @@ class CustomChatPanel(QWidget):
         self.pending = True
         generation = self.generation
         def receive(raw):
-            self.pending = False
             if generation != self.generation:
                 return
+            self.pending = False
             try:
                 messages = json.loads(raw)
             except (ValueError, TypeError):

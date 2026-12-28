@@ -77,6 +77,9 @@ with tempfile.TemporaryDirectory(prefix='chzzk-recording-') as temp:
             image = output_capture.take_frame()
             if image is not None:
                 frames.append(image)
+            else:
+                # Request a fresh paint even when the fixture is static.
+                output.update()
             return bool(frames)
         wait_until(received)
         frame = frames[-1]
@@ -125,12 +128,32 @@ with tempfile.TemporaryDirectory(prefix='chzzk-recording-') as temp:
         from types import SimpleNamespace
         output.capture = SimpleNamespace(closed=False, waiting='', take_frame=lambda: None, stop=lambda: None)
         output.capture_hwnd = int(output.winId())
-        output.capture_started = time.monotonic() - 6
+        output.waiting_message = ''
+        output.last_frame_at = time.monotonic() - 6
         output.frame_count = 0
         output.timeout_reported = False
         output.update_frame()
         assert '게임 화면을 받지 못했습니다' in output.preview.message
+        from PySide6.QtGui import QImage
+        frame = QImage(4, 4, QImage.Format.Format_RGB32)
+        output.capture.take_frame = lambda: frame
+        output.update_frame()
+        assert not output.timeout_reported
+        output.capture_mode = 'auto'
+        output.capture.take_frame = lambda: None
+        output.last_frame_at = time.monotonic() - 6
+        output.update_frame()
+        assert output.timeout_reported and output.preview.image is frame
+        assert output.capture_mode == 'auto'
+        output.capture.take_frame = lambda: frame
+        output.update_frame()
+        assert not output.timeout_reported and '수신 중' in controller.status.text()
         output.stop_capture()
+        with patch.object(output.chat, 'load') as load, patch.object(controller.overlay.chat, 'load'):
+            controller.channel.setText('a' * 32)
+            controller.connect_chat()
+            controller.connect_chat()
+            assert load.call_count == 2
         print('PASS: native and compatibility captures, minimize/restore, native custom chat, combined output capture, close/reopen, game exit')
     finally:
         if output_capture:

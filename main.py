@@ -226,6 +226,9 @@ class Controller(QWidget):
         self.chat_font_family.setCurrentFont(QFont(saved_family))
         self.chat_font_family.currentFontChanged.connect(self.set_chat_font_family)
         font_row.addWidget(self.chat_font_family, 1)
+        self.add_button(font_row, '이미지 · 화면 배치', self.recording.edit_scene)
+        self.chat_width.setEnabled(not self.recording.path)
+        self.recording.scene_changed.connect(self.chat_width.setDisabled)
         output_layout.addLayout(font_row)
         self.set_chat_font_family(self.chat_font_family.currentFont())
         hint = QLabel('OBS → 윈도우 캡처 → CHZZK 게임 + 채팅 — OBS 녹화용\n클라이언트 영역 캡처를 켜세요. 게임 소리는 OBS에서 별도로 추가합니다.')
@@ -381,7 +384,7 @@ class Controller(QWidget):
         self.channel.setText(f'https://chzzk.naver.com/live/{key}')
         self.settings.setValue('channel', self.channel.text())
         self.overlay.chat.load(QUrl(chat_url(key)))
-        self.recording.set_channel(key)
+        self.recording.set_channel(key, reconnect=True)
         self.status.setText('치지직 채팅 페이지를 불러오는 중…')
 
     def loaded(self, success):
