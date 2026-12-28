@@ -1,7 +1,7 @@
 """Named layouts with a fade inside the captured client area."""
 import json
 from pathlib import Path
-from PySide6.QtCore import Qt, QVariantAnimation, QEasingCurve, Signal
+from PySide6.QtCore import Qt, QVariantAnimation, QEasingCurve, Signal, QTimer
 from PySide6.QtGui import QPainter, QColor, QPixmap
 from PySide6.QtWidgets import (QWidget, QListWidget, QVBoxLayout, QPushButton, QHBoxLayout,
                                QSpinBox, QLabel, QInputDialog, QMessageBox, QComboBox)
@@ -16,6 +16,9 @@ class Curtain(QWidget):
 
 
 class Scenes(QWidget):
+    switched = Signal()
+    transitioning = Signal(bool)
+
     def __init__(self, output):
         super().__init__()
         self.output = output
@@ -85,7 +88,10 @@ class Scenes(QWidget):
     def sync(self):
         self.list.blockSignals(True)
         self.list.clear()
-        self.list.addItems([item['name'] for item in self.items])
+        for item in self.items:
+            title = item.get('source',{}).get('title','게임 미지정')
+            self.list.addItem(item['name']+'    ·    '+title)
+            self.list.item(self.list.count()-1).setToolTip(title)
         self.list.setCurrentRow(self.active)
         self.list.blockSignals(False)
         self.describe()
@@ -156,6 +162,7 @@ class Scenes(QWidget):
             self.commit()
             return
         self.setEnabled(False)
+        self.transitioning.emit(True)
         self.curtain.setGeometry(self.output.rect())
         self.curtain.raise_()
         self.curtain.show()
@@ -171,6 +178,7 @@ class Scenes(QWidget):
         self.active,path,image,scene = self.pending
         self.pending = None
         self.output.apply_scene(path,image,scene)
+        self.switched.emit()
         self.describe()
         if not path and self.items[self.active]['path']:
             self.note.setText('이미지를 찾을 수 없어 기본 분할로 표시합니다. 화면 편집에서 다시 선택하세요.')
@@ -181,9 +189,17 @@ class Scenes(QWidget):
             self.curtain.alpha = 255
             self.curtain.repaint()
             self.commit()
-            self.animation.setDirection(QVariantAnimation.Direction.Backward)
-            self.animation.start()
+            self.reveal(40)
         else:
             self.curtain.hide()
             self.setEnabled(True)
+            self.transitioning.emit(False)
+
+    def reveal(self, remaining):
+        # Keep the client black until the new capture can paint its first frame.
+        if remaining and self.output.capture and not self.output.frame_count:
+            QTimer.singleShot(25,self,lambda:self.reveal(remaining-1))
+            return
+        self.animation.setDirection(QVariantAnimation.Direction.Backward)
+        self.animation.start()
 

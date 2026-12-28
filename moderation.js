@@ -88,13 +88,28 @@
   }
 
   const NativeWebSocket = window.WebSocket;
+  // Expose transport state only. A quiet channel is not a dropped connection.
+  const sockets = new Set();
+  window.__gvTransport = 'unknown';
   window.WebSocket = new Proxy(NativeWebSocket, {
     construct(Target, args, NewTarget) {
       const socket = Reflect.construct(Target, args, NewTarget);
       try {
         const url = new URL(args[0]);
         if (url.protocol === 'wss:' && url.hostname.endsWith('.nchat.naver.com')) {
-          socket.addEventListener('message', event => receive(event.data));
+          const connected = () => {
+            sockets.add(socket);
+            window.__gvTransport = 'open';
+          };
+          socket.addEventListener('open', connected);
+          socket.addEventListener('message', event => {
+            connected();
+            receive(event.data);
+          });
+          socket.addEventListener('close', () => {
+            sockets.delete(socket);
+            if (!sockets.size) window.__gvTransport = 'closed';
+          });
         }
       } catch { /* Keep native WebSocket behavior. */ }
       return socket;

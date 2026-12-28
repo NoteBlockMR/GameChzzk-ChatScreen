@@ -49,7 +49,7 @@ try:
     assert not out.chat.cards
     d.change('lifetime',0)
     assert len(out.chat.cards)==3
-    c.tabs.setCurrentIndex(3)
+    c.tabs.setCurrentWidget(c.workspace)
     scenes = c.scenes
     out.edit_scene()
     e = out.editor
@@ -79,11 +79,16 @@ try:
     snap(e,'editor120')
     e.reject()
     scenes.duration.setValue(800)
+    transitions = []
+    scenes.transitioning.connect(transitions.append)
     scenes.list.setCurrentRow(1)
     QTest.qWait(180)
     assert 0<scenes.curtain.alpha<255 and scenes.curtain.isVisible()
     assert out.grab().toImage().pixelColor(240,240).green()<118
-    QTest.qWait(800)
+    deadline = time.monotonic()+4
+    while transitions!=[True,False] and time.monotonic()<deadline:
+        QTest.qWait(20)
+    assert transitions==[True,False],transitions
     assert not scenes.curtain.isVisible() and scenes.active==1 and not out.path
     scenes.mode.setCurrentIndex(1)
     scenes.list.setCurrentRow(0)

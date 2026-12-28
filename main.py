@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QSettings, QStandardPaths, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QSlider, QSizeGrip, QComboBox, QGroupBox, QSpinBox,
-    QTabWidget, QSystemTrayIcon, QMenu, QStyle, QFontComboBox)
+    QTabWidget, QSystemTrayIcon, QMenu, QStyle, QFontComboBox, QDialog)
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QColor, QFont, QFontDatabase
@@ -16,7 +16,7 @@ from recording import RecordingWindow
 from design import DesignPanel
 from scenes import Scenes
 from preferences import Preferences
-from capture import list_windows, focus_game
+from capture import list_windows, focus_game, executable
 from chat_theme import apply_chat_theme
 from moderation import install_moderation
 
@@ -30,7 +30,7 @@ class ChatPage(QWebEnginePage):
 
 
 class OfficialChatView(QWebEngineView):
-    def __init__(self, profile, parent=None):
+    def __init__(self, profile, parent=None, *, receiver=True):
         super().__init__(parent)
         self.profile = profile
         self.popups = []
@@ -38,11 +38,12 @@ class OfficialChatView(QWebEngineView):
         page.setBackgroundColor(QColor('#14171c'))
         page.permissionRequested.connect(lambda permission: permission.deny())
         self.setPage(page)
-        install_moderation(self)
-        apply_chat_theme(self)
+        if receiver:
+            install_moderation(self)
+            apply_chat_theme(self)
 
     def createWindow(self, _kind):
-        popup = OfficialChatView(self.profile, self)
+        popup = OfficialChatView(self.profile, self, receiver=False)
         popup.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint)
         popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         popup.setWindowTitle('치지직 / 네이버 로그인')
@@ -152,9 +153,12 @@ class Controller(QWidget):
         super().__init__()
         self.settings = settings if settings is not None else QSettings('NoteBlockCode', 'ChzzkOverlayPython')
         self.setWindowTitle('치지직 게임 · 녹화 화면 설정')
-        self.resize(760, 550)
+        self.resize(1060, 600)
         self.overlay = ChatOverlay(profile, self.settings)
         self.recording = RecordingWindow(profile, ChatView, self.settings)
+        self.auth_window = None
+        self.closing = False
+        self.receivers = (self.overlay.chat,self.recording.chat)
         self.hotkeys = None
         layout = QVBoxLayout(self)
         title = QLabel('게임 + 치지직 채팅')
@@ -176,10 +180,21 @@ class Controller(QWidget):
         self.add_button(row, '로그인 · 연결 확인', self.overlay.chat.show_login)
         self.add_button(row, '위치 초기화', self.reset_overlay)
         layout.addLayout(row)
-        group = QGroupBox('OBS 녹화용 창 · 게임 + 오른쪽 채팅')
+        self.chat_health = QLabel()
+        self.chat_health.setWordWrap(True)
+        self.chat_health.setStyleSheet('color:#86dbff;padding:5px')
+        root.addWidget(self.chat_health)
+        self.auth_button = self.add_button(layout,'19세 이상 방송 · 공식 로그인 및 인증',self.verify_access)
+        self.overlay.chat.dialog.finished.connect(self.after_login)
+        for receiver in self.receivers:
+            receiver.healthChanged.connect(self.show_health)
+        self.show_health()
+        group = QGroupBox('선택한 화면의 게임 캡처')
+        self.capture_group = group
         output_layout = QVBoxLayout(group)
         row = QHBoxLayout()
         self.game_windows = QComboBox()
+        self.game_windows.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.game_windows.setMinimumWidth(240)
         row.addWidget(self.game_windows, 1)
         self.add_button(row, '창 목록 새로고침', self.refresh_game_windows)
@@ -200,8 +215,8 @@ class Controller(QWidget):
         capture_hint.setWordWrap(True)
         output_layout.addWidget(capture_hint)
         row = QHBoxLayout()
-        self.add_button(row, '게임 연결 · 녹화용 창 열기', self.open_recording)
-        self.add_button(row, '캡처 중지', self.recording.stop_capture)
+        self.add_button(row, '이 화면에 연결 · 녹화용 창 열기', self.open_recording)
+        self.add_button(row, '캡처 중지', self.stop_recording)
         self.add_button(row, '원래 게임으로 돌아가기', self.return_to_game)
         output_layout.addLayout(row)
         row = QHBoxLayout()
@@ -235,7 +250,6 @@ class Controller(QWidget):
         self.chat_font_family.setCurrentFont(QFont(saved_family))
         self.chat_font_family.currentFontChanged.connect(self.set_chat_font_family)
         font_row.addWidget(self.chat_font_family, 1)
-        self.add_button(font_row, '이미지 · 화면 배치', lambda:self.tabs.setCurrentWidget(self.scenes))
         self.chat_width.setEnabled(not self.recording.path)
         self.recording.scene_changed.connect(self.chat_width.setDisabled)
         output_layout.addLayout(font_row)
@@ -243,13 +257,20 @@ class Controller(QWidget):
         hint = QLabel('OBS → 윈도우 캡처 → CHZZK 게임 + 채팅 — OBS 녹화용\n클라이언트 영역 캡처를 켜세요. 게임 소리는 OBS에서 별도로 추가합니다.')
         hint.setWordWrap(True)
         output_layout.addWidget(hint)
-        self.tabs.addTab(group,'게임 캡처')
+        self.workspace = QWidget()
+        tools = QHBoxLayout(self.workspace)
+        self.tabs.addTab(self.workspace,'게임 캡처 · 화면 편집')
         self.design_panel = DesignPanel(self)
         self.tabs.addTab(self.design_panel,'채팅 디자인')
         self.chat_font.valueChanged.connect(self.design_panel.example)
         self.chat_font_family.currentFontChanged.connect(self.design_panel.example)
         self.scenes = Scenes(self.recording)
-        self.tabs.addTab(self.scenes,'화면 편집')
+        tools.addWidget(self.scenes,1)
+        tools.addWidget(group,1)
+        self.live = False
+        self.session_windows = {}
+        self.scenes.switched.connect(self.switch_source)
+        self.scenes.transitioning.connect(group.setDisabled)
         self.preferences = Preferences(self.recording)
         self.tabs.addTab(self.preferences,'환경설정')
         row = QHBoxLayout()
@@ -286,7 +307,7 @@ class Controller(QWidget):
         self.overlay.show()
         self.set_opacity(self.opacity.value())
         self.sync_buttons()
-        self.refresh_game_windows()
+        self.switch_source()
         self.tray = QSystemTrayIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon), self)
         self.tray.setToolTip('CHZZK Chat Lounge · 클릭하면 설정 열기')
         self.tray_menu = QMenu(self)
@@ -337,11 +358,60 @@ class Controller(QWidget):
     def refresh_game_windows(self):
         previous = self.game_windows.currentData()
         self.game_windows.clear()
+        self.game_windows.addItem('이 화면에 연결할 게임 창 선택',None)
         for hwnd, title in list_windows():
             self.game_windows.addItem(title, hwnd)
         index = self.game_windows.findData(previous)
         if index >= 0:
             self.game_windows.setCurrentIndex(index)
+        if not previous:
+            self.restore_selection()
+
+    def restore_selection(self):
+        source = self.scenes.items[self.scenes.active].get('source')
+        if not source:
+            return
+        combo = self.game_windows
+        indexes = [i for i in range(1,combo.count()) if combo.itemText(i)==source['title']]
+        remembered = self.session_windows.get(source['id'])
+        for i in indexes:
+            if combo.itemData(i)==remembered and executable(remembered)==source['exe']:
+                combo.setCurrentIndex(i)
+                return
+        if source['exe']:
+            matches = [i for i in indexes if executable(combo.itemData(i))==source['exe']]
+            if len(matches)==1:
+                combo.setCurrentIndex(matches[0])
+
+    def stop_recording(self):
+        self.live = False
+        self.recording.stop_capture()
+        self.capture_method_label.setText('캡처 중지됨')
+
+    def switch_source(self):
+        item = self.scenes.items[self.scenes.active]
+        self.capture_group.setTitle(item['name']+' · 게임 캡처')
+        self.game_windows.setCurrentIndex(0)
+        self.refresh_game_windows()
+        source = item.get('source',{})
+        self.capture_mode.setCurrentIndex(max(0,self.capture_mode.findData(source.get('mode','auto'))))
+        if not self.recording.isVisible():
+            self.live = False
+        if not self.live:
+            self.capture_method_label.setText('게임을 선택한 후 연결 버튼을 누르세요.')
+            return
+        hwnd = self.game_windows.currentData()
+        if hwnd is None:
+            self.recording.stop_capture()
+            msg = ('저장한 게임 창을 찾을 수 없거나 같은 창이 여러 개입니다.' if source
+                   else '이 화면에 연결된 게임이 없습니다.')
+            self.recording.preview.message = msg
+            self.capture_method_label.setText(msg+' 게임을 선택하고 연결하세요.')
+            if source.get('exe') and source['mode']!='desktop' and self.preferences.retry.isChecked():
+                self.recording.target = (source['exe'],source['title'])
+                self.recording.retry_timer.start()
+            return
+        self.recording.start_capture(hwnd,self.capture_mode.currentData())
 
     def resize_recording(self):
         self.recording.resize(*self.output_size.currentData())
@@ -361,6 +431,63 @@ class Controller(QWidget):
         if self.recording.channel:
             self.recording.chat.reload()
 
+    def show_health(self):
+        labels = {'idle':'미연결','loading':'연결 중','open':'채팅 소켓 연결',
+                  'closed':'연결 끊김','failed':'페이지 오류','auth':'로그인·연령 인증 확인 필요',
+                  'unknown':'수신 상태 미확인'}
+        parts = []
+        for name,view in zip(('오버레이','녹화'),self.receivers):
+            if not view.target_url:
+                continue
+            text = labels.get(view.health,'미확인')
+            if view.health in ('closed','failed'):
+                text += ' · 자동 재시도 대기' if view.retries<3 else ' · 새로고침 필요'
+            parts.append(name+'  '+text)
+        msg = '   /   '.join(parts)
+        if any(v.health=='auth' for v in self.receivers):
+            msg += '\n홈 → 19세 이상 방송 · 공식 로그인 및 인증에서 확인하세요.'
+        self.chat_health.setText(msg)
+        self.chat_health.setVisible(bool(parts))
+
+    def verify_access(self):
+        if self.auth_window:
+            self.auth_window.raise_()
+            self.auth_window.activateWindow()
+            return
+        try:
+            key = channel_id(self.channel.text())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        if any(not v.target_url or v.target_url.toString()!=chat_url(key) for v in self.receivers):
+            self.connect_chat()
+        dialog = self.auth_window = QDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle('치지직 공식 방송 · 로그인 및 연령 인증')
+        dialog.resize(960,720)
+        box = QVBoxLayout(dialog)
+        box.addWidget(QLabel('공식 페이지에서 로그인과 연령 확인을 마친 뒤 아래 버튼을 누르세요. 화면 공유에 주의하세요.'))
+        browser = OfficialChatView(self.overlay.chat.source.profile,dialog,receiver=False)
+        browser.page().setAudioMuted(True)
+        box.addWidget(browser,1)
+        self.add_button(box,'인증 창 닫고 두 채팅 다시 연결',dialog.accept)
+        for view in self.receivers:
+            view.auth_busy = True
+        def done(_):
+            self.auth_window = None
+            for view in self.receivers:
+                view.auth_busy = False
+            self.after_login()
+        dialog.finished.connect(done)
+        dialog.show()
+        browser.load(QUrl(f'https://chzzk.naver.com/live/{key}'))
+
+    def after_login(self):
+        if not self.closing and not self.auth_window:
+            for view in self.receivers:
+                if view.target_url:
+                    view.reload()
+
     def open_recording(self):
         hwnd = self.game_windows.currentData()
         if hwnd is None:
@@ -375,7 +502,15 @@ class Controller(QWidget):
             self.recording.set_channel(key)
         self.resize_recording()
         self.recording.show()
-        self.recording.start_capture(hwnd, self.capture_mode.currentData())
+        mode = self.capture_mode.currentData()
+        if self.recording.start_capture(hwnd, mode):
+            from uuid import uuid4
+            source = dict(id=uuid4().hex,title=self.game_windows.currentText(),
+                          exe=executable(hwnd),mode=mode)
+            self.session_windows[source['id']] = hwnd
+            self.scenes.items[self.scenes.active]['source'] = source
+            self.scenes.sync()
+            self.live = True
 
     def return_to_game(self):
         hwnd = getattr(self.recording, 'capture_hwnd', None) or self.game_windows.currentData()
@@ -409,6 +544,9 @@ class Controller(QWidget):
             self.status.setText('페이지 로드 완료 · 실제 채팅 연결 상태는 채팅창을 확인하세요.' if success else '채팅 로드 실패 · 네트워크 확인 후 새로고침하세요.')
 
     def closeEvent(self, event):
+        self.closing = True
+        if self.auth_window:
+            self.auth_window.close()
         self.tray.hide()
         if self.hotkeys is not None:
             self.hotkeys.close()

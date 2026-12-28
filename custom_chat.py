@@ -6,8 +6,24 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QWidget, QDialog, QVBoxLayout, QScrollArea, QLabel, QFrame
 
 SNAPSHOT = r'''(() => {
+ const state = window.__gvTransport || 'unknown';
+ const resultFor = (status, rows=[]) => JSON.stringify({status, rows});
+ if (location.hostname !== 'chzzk.naver.com') {
+   return resultFor(location.hostname === 'nid.naver.com' ? 'auth' : 'unknown');
+ }
+ // Check visible site notices only, never classify a viewer's message as a prompt.
+ const rowSelector = '[class*="live_chatting_list_item"], [class*="chatting_message"]';
+ const notices = '[role="dialog"],[role="alert"],button,h1,h2,h3,p,strong,[class*="adult"],[class*="age_limit"],[class*="blind_text"]';
+ for (const node of document.querySelectorAll(notices)) {
+   if (node.closest(rowSelector) || node.querySelector(rowSelector) || !node.getClientRects().length) continue;
+   const text = (node.innerText || '').replace(/\s+/g,'');
+   if (text.length > 600) continue;
+   if (/성인인증|연령인증|나이인증|19세이상(만|시청|이용|의)|청소년이용불가|성인만(시청|이용)|로그인후(시청|이용가능)/.test(text)) {
+     return resultFor('auth');
+   }
+ }
  const result = [], seen = new Set();
- for (const row of document.querySelectorAll('[class*="live_chatting_list_item"], [class*="chatting_message"]')) {
+ for (const row of document.querySelectorAll(rowSelector)) {
    const prop = Object.keys(row).find(k => k.startsWith('__reactFiber$'));
    let fiber = prop && row[prop], message;
    for (let i=0; fiber && i<20; i++, fiber=fiber.return) {
@@ -26,12 +42,13 @@ SNAPSHOT = r'''(() => {
    seen.add(key);
    result.push({key, user:message.user, nickname, content});
  }
- return JSON.stringify(result.slice(-100));
+ return resultFor(state, result.slice(-100));
 })()'''
 
 
 class CustomChatPanel(QWidget):
     loadFinished = Signal(bool)
+    healthChanged = Signal()
 
     def __init__(self, profile, web_factory, parent=None):
         super().__init__(parent)
@@ -44,6 +61,10 @@ class CustomChatPanel(QWidget):
         self.last_style = None
         self.generation = 0
         self.pending = False
+        self.health = 'idle'
+        self.target_url = None
+        self.retries = 0
+        self.changed_at = time.monotonic()
         self.dialog = QDialog(self)
         self.dialog.setWindowTitle('치지직 로그인 · 연결 확인 (녹화 화면과 별도)')
         self.dialog.resize(460, 720)
@@ -101,12 +122,19 @@ class CustomChatPanel(QWidget):
         return self.source.url()
 
     def load(self, url):
+        self.target_url = url
+        self.retries = 0
+        self._starting()
         self.source.load(url)
 
     def reload(self):
-        self.source.reload()
+        if self.target_url:
+            self.load(self.target_url)
+        else:
+            self.source.reload()
 
     def setHtml(self, *args):
+        self.target_url = None
         self.source.setHtml(*args)
 
     def show_login(self):
@@ -130,6 +158,7 @@ class CustomChatPanel(QWidget):
         self._render()
 
     def _starting(self):
+        self._health('loading' if self.target_url else 'idle')
         self.seen_at.clear()
         self.generation += 1
         self.pending = False
@@ -137,11 +166,33 @@ class CustomChatPanel(QWidget):
         self._render()
 
     def _loaded(self, ok):
+        if self.target_url:
+            self._health('unknown' if ok else 'failed')
         self.loadFinished.emit(ok)
         if not ok and not self.messages:
             self.empty.setText('연결하지 못했어요\n설정에서 새로고침해 주세요')
 
+    def _health(self, status):
+        if self.health != status:
+            self.health = status
+            self.changed_at = time.monotonic()
+            self.healthChanged.emit()
+
+    def _recover(self):
+        if not self.target_url or self.dialog.isVisible() or getattr(self,'auth_busy',False):
+            return
+        elapsed = time.monotonic()-self.changed_at
+        if self.health == 'open' and elapsed >= 30:
+            self.retries = 0
+        if self.health in ('closed','failed') and self.retries < 3 and elapsed >= (5,15,45)[self.retries]:
+            self.retries += 1
+            self._starting()
+            self.source.load(self.target_url)
+
     def _poll(self):
+        self._recover()
+        if self.health in ('loading','failed'):
+            return
         if self.pending:
             return
         self.pending = True
@@ -151,9 +202,13 @@ class CustomChatPanel(QWidget):
                 return
             self.pending = False
             try:
-                messages = json.loads(raw)
-            except (ValueError, TypeError):
+                snapshot = json.loads(raw)
+                messages = snapshot['rows']
+                status = snapshot['status']
+            except (ValueError, TypeError, KeyError):
                 return
+            if self.target_url:
+                self._health(status)
             if isinstance(messages, list) and (messages != self.messages or self.design["lifetime"]):
                 self.messages = messages
                 self._render()

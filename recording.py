@@ -264,6 +264,7 @@ class RecordingWindow(QWidget):
             self.status.emit(message.replace('\n', ' '))
 
     def stop_capture(self):
+        self.capture_hwnd = None
         self.retry_timer.stop()
         self.target = None
         self.timer.stop()

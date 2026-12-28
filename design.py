@@ -2,7 +2,7 @@
 import hashlib
 import json
 from PySide6.QtCore import Qt, QPropertyAnimation, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QTextDocument, QTextCursor, QTextCharFormat, QTextOption
 from PySide6.QtWidgets import (QFrame, QLabel, QVBoxLayout, QGraphicsDropShadowEffect,
                                QGraphicsOpacityEffect, QWidget, QGridLayout, QComboBox,
                                QCheckBox, QPushButton, QColorDialog, QSpinBox)
@@ -15,7 +15,48 @@ SAMPLE = [dict(key=str(i),user=str(i),nickname=n,content=c) for i,(n,c) in enume
 
 
 class ChatLabel(QLabel):
+    nickname = None
+
+    def document(self,width):
+        doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        doc.setDefaultFont(self.font())
+        opt = doc.defaultTextOption()
+        opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(opt)
+        cursor = QTextCursor(doc)
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(self.nick_color))
+        cursor.insertText(self.nickname,fmt)
+        fmt.setForeground(self.palette().windowText())
+        cursor.insertText(self.text()[len(self.nickname):],fmt)
+        doc.setTextWidth(max(1,width))
+        return doc
+
+    def heightForWidth(self,width):
+        if self.nickname is None:
+            return super().heightForWidth(width)
+        return int(self.document(width).size().height()+0.99)+2
+
     def paintEvent(self, event):
+        if self.nickname is not None:
+            doc = self.document(self.width())
+            painter = QPainter(self)
+            painter.translate(0,max(0,(self.height()-doc.size().height())/2))
+            if self.outline:
+                shadow = doc.clone()
+                cursor = QTextCursor(shadow)
+                cursor.select(QTextCursor.Document)
+                fmt = QTextCharFormat()
+                fmt.setForeground(QColor('#070815'))
+                cursor.mergeCharFormat(fmt)
+                for dx,dy in ((-1,0),(1,0),(0,1),(0,-1)):
+                    painter.save()
+                    painter.translate(dx,dy)
+                    shadow.drawContents(painter)
+                    painter.restore()
+            doc.drawContents(painter)
+            return
         if not self.outline:
             return super().paintEvent(event)
         painter = QPainter(self)
@@ -56,6 +97,9 @@ def card_for(message, design, family, size, animate=False):
         lines = [(message['nickname']+'  ·  '+message['content'],size,design['text'])]
     for text, pixels, ink in lines:
         label = ChatLabel()
+        if style == 3:
+            label.nickname = message['nickname']
+            label.nick_color = color
         label.outline = design['outline']
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setText(text)
